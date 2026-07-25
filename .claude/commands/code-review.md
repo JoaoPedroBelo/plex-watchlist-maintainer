@@ -1,39 +1,50 @@
 ---
-description: Revê as alterações atuais contra as invariantes do domínio Plex e a política de erros da spec §8
+description: Review the current changes against the Plex domain invariants and the error policy
 allowed-tools: Bash, Read, Grep, Glob, Agent
 model: sonnet
 ---
 
-Orquestrar uma revisão das alterações atuais com o agente `code-reviewer`.
+Orchestrate a review of the current changes with the `code-reviewer` agent.
 
 ## Steps
 
-1. Correr `git diff --stat` para ter a visão geral dos ficheiros alterados
-2. Identificar o que foi tocado e as regras aplicáveis:
-   - `main.py` → invariantes de `.claude/rules/plex-api.md` **e** estilo de `.claude/rules/python.md`
-   - `test_*.py` → cobertura dos critérios de aceitação da spec §9
+1. Run `git diff --stat` for an overview of what changed.
+2. Identify what was touched and which rules apply:
+   - `main.py` → the invariants in `.claude/rules/plex-api.md` **and** the style rules in
+     `.claude/rules/python.md`
+   - `sync.py` → the decision rules; every branch of `plan_sync` needs a test
+   - `test_*.py` → coverage of the domain rules in `CLAUDE.md`
    - `Dockerfile`, `docker-compose*.yml` → `.claude/rules/docker.md`
-   - `docs/decisions/` → coerência com a spec e com os ADRs existentes
-3. Lançar o agente `code-reviewer` para a revisão completa
-4. Apresentar os resultados por ordem de severidade:
-   - **Erros** — bloqueiam o merge
-   - **Avisos** — devem ser corrigidos
-   - **Sugestões** — melhorias opcionais
+   - `docs/decisions/` → coherence with the accepted ADRs. A superseded ADR is marked, never edited
+3. Launch the `code-reviewer` agent for the full review.
+4. Present the results by severity: blockers first, then things worth raising, then style.
 
-## Ordem de verificação
+## Check order
 
-Verificar por esta ordem — as primeiras destroem dados do utilizador, as últimas são estilo.
+Check in this order — the first items destroy user data, the last are style.
 
-1. **Fugas de token** — `X-Plex-Token` sem mascaramento, logger `plexapi` elevado acima de WARNING, `PLEX_TOKEN` registado mesmo truncado, token numa layer da imagem
-2. **Escrita na Watchlist** — qualquer chamada a `addToWatchlist`/`removeFromWatchlist` é proibida
-3. **Destruição da playlist** — apagar e recriar em vez de reconciliar in loco, apagar com base numa leitura vazia não confirmada, escrever numa playlist smart, escrever quando há mais de uma playlist com o mesmo título
-4. **Falha de leitura a provocar remoção** — uma série cuja avaliação falhou não pode desaparecer da playlist
-5. **Ordem dos `except`** — `Unauthorized` antes de `BadRequest`, `NotFound` com cláusula própria
-6. **Escolha do episódio** — `ultimo_visto` calculado sempre, resultado de `onDeck()` validado, ordenação explícita por `(seasonNumber, index)`, `seasonNumber` e não `parentIndex` cru
-7. **Política de erros §8** — transitório retenta com backoff 5/15/45 s e não notifica; auth notifica uma vez e espera `AUTH_BACKOFF_SECONDS`; configuração notifica e sai com código 4; o loop nunca morre por um bug numa série
-8. **Parsing da configuração** — booleanos com o conjunto explícito de valores, nunca `bool(os.getenv(...))`; `INTERVAL_MINUTES` inteiro >= 1
-9. **Logs** — formato literal de §10, timestamps UTC com sufixo `Z`, linha `resumo:` em todas as iterações incluindo as falhadas, mensagens em português
-10. **Testes** — um por critério de aceitação de §9, com atenção especial aos critérios 11 e 16 (resolução C1 + A1)
-11. **Estilo Python** — type hints, funções abaixo de 50 linhas, early return, sem mutação de argumentos, sem `print(`
+1. **Token leaks** — unmasked `X-Plex-Token`, the `plexapi` logger raised above WARNING, `PLEX_TOKEN`
+   logged even truncated, a token baked into an image layer or a committed file
+2. **A write without a verdict** — a show with a `None` verdict must never be removed. Anything that
+   collapses `None` and `False` is a blocker
+3. **A read failure that stops aborting the plan** — one unevaluable show must make the whole pass
+   write nothing
+4. **The removal brake** — weakened, bypassed, or its "would remove everything" guard removed
+5. **State handling** — a corrupt file must raise rather than start empty; writes must be atomic; the
+   pre-release Portuguese status mapping must keep loading
+6. **Resurrecting a hand-removed show** — recorded as `in_watchlist` and now absent means the user
+   removed it; it must be forgotten permanently
+7. **Matching** — GUID only, never by title, with the `librarySectionID` filter intact
+8. **`except` ordering** — `Unauthorized` before `BadRequest`, `NotFound` with its own clause
+9. **Error policy** — transient retries with 5/15/45 s backoff and never notifies; auth notifies once
+   and waits `AUTH_BACKOFF_SECONDS`; configuration notifies and exits 4; the loop never dies over a bug
+   in one show
+10. **Configuration parsing** — booleans against the explicit value sets, never `bool(os.getenv(...))`;
+    integers validated with a minimum
+11. **Logs** — the literal formats, UTC timestamps with a `Z` suffix, a `summary:` line on every pass
+    including failed ones, messages in English
+12. **Tests** — one per domain rule, and a behaviour change with no test is suspicious
+13. **Python style** — type hints, functions under 50 lines, early return, no argument mutation, no
+    `print(`
 
-Se todas as alterações passarem, confirmar que estão prontas para commit.
+If everything passes, confirm the changes are ready to commit.

@@ -1,291 +1,176 @@
 ---
 name: plexapi-patterns
-description: Padrões concretos e copiáveis do python-plexapi 4.18.2 para o Plex Pendentes — emparelhar por GUID, escolher o próximo episódio, reconciliar a playlist, ordem dos except e retentativas com backoff. Todos verificados no código fonte, com citação ficheiro:linha.
+description: Concrete, copyable python-plexapi 4.18.2 patterns for Plex Watchlist Maintainer — reading and writing the watchlist, matching by GUID, the unwatched verdict, except ordering, and retries with backoff. Every claim verified against the installed source, with file:line.
 user-invocable: false
 ---
 
-# Padrões do plexapi 4.18.2 — VERIFICADOS
+# python-plexapi 4.18.2 patterns
 
-**Todos os snippets abaixo foram verificados contra o código fonte do wheel oficial `plexapi-4.18.2-py3-none-any.whl` (versão confirmada em `plexapi/const.py`).** Onde algo não foi verificável por inspeção do cliente, está marcado NÃO VERIFICADO no próprio snippet.
+Every claim here is verified against the installed source and cites `file:line`. The original project
+specification contained wrong claims about this API more than once, so **verify before asserting** —
+that is what the `plexapi-verifier` agent is for.
 
-Não inventar variantes destes padrões. Se for preciso um padrão novo, passar pelo agente `plexapi-verifier` primeiro.
+> The watchlist is this program's **output**, not a read-only input. There are no playlist patterns
+> here any more: no `addItems`, no `removeItems`, no smart-playlist check, no episode selection. See
+> [ADR-010](../../../docs/decisions/adr-010-watchlist-as-output.md).
 
-## Imports
+## Reading the watchlist
 
 ```python
-from plexapi.exceptions import BadRequest, NotFound, Unauthorized
-from plexapi.myplex import MyPlexAccount
-from plexapi.playlist import Playlist
-from plexapi.server import PlexServer
+shows = account.watchlist(libtype="show")
 ```
 
-## Constantes
+**Never pass `maxresults`.** It is the only way to truncate the list by accident
+(`myplex.py` → `base.py:341-342`). Pagination is internal and transparent, 100 items per request, and
+it continues until the results are exhausted.
+
+## Writing the watchlist
 
 ```python
-AUTH_BACKOFF_SECONDS = 6 * 60 * 60  # constante propria, independente de INTERVAL_MINUTES
-RETRY_DELAYS_SECONDS = (5, 15, 45)  # 3 tentativas, backoff da spec §6
-SEASON_SPECIALS = 0
-```
-
-## 1. Ordem dos `except` — Unauthorized ANTES de BadRequest
-
-Hierarquia real (`exceptions.py`): `PlexApiException` → `BadRequest` → `Unauthorized` → `TwoFactorRequired`. `NotFound` desce **diretamente** de `PlexApiException`, logo **não** é apanhado por `except BadRequest`.
-
-Invertida, a ordem engole todos os erros de autenticação e destrói a política de erros de §8.
-
-```python
-def run_iteration() -> None:
+for item in items:
     try:
-        account = MyPlexAccount(token=PLEX_TOKEN)
-        watchlist = account.watchlist(libtype="show")  # sem maxresults: pagina sozinho
-    except Unauthorized:  # TEM de vir primeiro; apanha tambem TwoFactorRequired
-        log.error("token invalido ou expirado")
-        notify_auth_error_once()
-        stop_event.wait(AUTH_BACKOFF_SECONDS)
-        return
-    except BadRequest as exc:  # so erros de pedido que nao sao de autenticacao
-        log.error("pedido invalido: %s", exc)
-        return
-    except NotFound as exc:  # NAO e subclasse de BadRequest: clausula propria
-        log.error("recurso inexistente: %s", exc)
-        return
+        with_retries(lambda i=item: account.addToWatchlist(i), f"adding {item.title}")
+    except BadRequest as exc:
+        log.debug("%s was already on the watchlist: %s", item.title, exc)
+```
+
+- One show per call. There is no batch form worth using.
+- `BadRequest` on add means it is already there; on remove, that it is already gone. Both mean the
+  desired state already holds, so catch and log at DEBUG rather than treating it as failure.
+- Note `lambda i=item:` — binding the loop variable as a default argument. Without it every retry
+  closure captures the *last* item.
+- Because both operations are idempotent, wrapping them in retries is safe. This is the one place
+  writes may be retried.
+
+## Matching a watchlist item to a library show
+
+Watchlist items live in Plex's Discover service and carry a global identity (`plex://show/...`)
+unrelated to the server-local `ratingKey`. The GUID is the only stable key.
+
+```python
+results = with_retries(
+    lambda: server.library.search(guid=item.guid, libtype="show"),
+    f"guid lookup {item.guid}",
+)
+candidates = [s for s in results if getattr(s, "librarySectionID", None) in section_ids]
+```
+
+**The section filter is not optional.** `Library.search` walks `/library/all`, which is global to the
+server (`library.py:162-179`), so without it a show that exists in several libraries can come back
+from one you did not configure.
+
+**Never match by title.** Titles collide, have regional variants, and get reordered.
+
+`NotFound` from the search means no results, not an error — catch it and treat it as an empty list. A
+watchlist show that is not on the server is normal and expected.
+
+### Duplicates
+
+The same GUID in several configured sections is normal on servers keeping separate HD, 4K and Remux
+libraries. Pick the copy with the most episodes, and only warn when the picked copy has **less**
+progress than another, because only then can the choice change the verdict.
+
+## The verdict: is anything unwatched?
+
+```python
+leaf = getattr(show, "leafCount", None) or 0
+viewed = getattr(show, "viewedLeafCount", None) or 0
+
+if include_specials:
+    return viewed < leaf
+if viewed >= leaf:
+    return False
+
+unwatched = with_retries(lambda: show.unwatched(), f"unwatched episodes of {show.title}")
+return any(getattr(ep, "seasonNumber", None) != 0 for ep in unwatched)
+```
+
+- `leafCount` / `viewedLeafCount` are counters the server keeps on the show itself, so this costs **no
+  extra request**. Walking the episodes would cost one per show.
+- With specials excluded the counters **cannot be trusted**: they include season 0, so a show whose
+  only unwatched episode is a special looks unfinished. Only then are the episodes read.
+- Use `ep.seasonNumber`, never raw `ep.parentIndex` — `parentIndex` is `None` when seasons are hidden
+  on the show (`video.py:1178-1185`), and comparing `None` with `int` raises `TypeError`.
+- Neither `watched()` nor `unwatched()` sorts: both delegate to `episodes()` over `/allLeaves` with no
+  `sort` (`video.py:739-741`). Sort explicitly if order matters.
+- `isPlayed` is the canonical attribute name. `isWatched` exists as an alias
+  (`mixins/played_unplayed.py:23-26`); preferring `isPlayed` is stylistic, not a compatibility issue.
+
+## Connecting
+
+```python
+account = with_retries(lambda: MyPlexAccount(token=cfg.token), "authentication")
+resource = with_retries(lambda: account.resource(cfg.server_name), f"resolving {cfg.server_name}")
+
+if cfg.baseurl:
+    server = PlexServer(cfg.baseurl, resource.accessToken or cfg.token)
+else:
+    server = resource.connect()
+```
+
+The server's access token is always resolved through `account.resource(name)`, even when a base URL is
+configured. `PLEX_BASEURL` overrides the URL used to reach the server, never the identity used to talk
+to it — which is why the server name stays required. `NotFound` from `resource()` is a configuration
+error, not a transient one.
+
+## Except ordering
+
+```python
+try:
+    ...
+except Unauthorized:      # MUST come first
+    raise
+except NotFound:          # needs its own clause
+    ...
+except (requests.RequestException, BadRequest) as exc:
     ...
 ```
 
-`account.watchlist()` pagina internamente com `X-Plex-Container-Size` (default 100, `base.py:337-379`). Passar `maxresults` é a única forma de truncar por acidente (`base.py:341-342`).
+- **`Unauthorized` is a subclass of `BadRequest`** (`exceptions.py:26`). Put `BadRequest` first and
+  every authentication error is swallowed, which destroys the whole error policy.
+- **`NotFound` does not descend from `BadRequest`** and needs its own clause.
+- `TwoFactorRequired` descends from `Unauthorized`, which is what you want.
 
-## 2. Escolher o episódio — resolução canónica C1 + A1
-
-Usar a propriedade `seasonNumber` e **não** `parentIndex` cru: `video.py:1178-1185` mostra que `parentIndex` é `None` quando as temporadas estão escondidas na série (`skipParent`), e comparar `None` com `int` dentro de `max()`/`sorted()` levanta `TypeError`.
-
-`onDeck()` é uma **sugestão validada**, não uma autoridade: o On Deck do servidor recua quando se revê um episódio antigo. Sem a validação contra `ultimo_visto`, o critério de aceitação 16 falha.
+## Retries with backoff
 
 ```python
-def episode_key(ep) -> tuple[int, int]:
-    return (ep.seasonNumber, ep.index)  # (temporada, episodio)
-
-
-def is_allowed(ep, include_specials: bool) -> bool:
-    return include_specials or ep.seasonNumber != SEASON_SPECIALS
-
-
-def pick_next_episode(show, include_specials: bool = False):
-    """Devolve o proximo episodio por ver, ou None se a serie nao entra na playlist."""
-    # ultimo_visto e calculado SEMPRE, nao so no fallback (achado A1)
-    watched = [e for e in show.watched() if is_allowed(e, include_specials)]
-    last_seen = max((episode_key(e) for e in watched), default=None)
-
-    # onDeck() e uma sugestao: aceitar so se for permitida e estiver acima do ultimo visto
-    on_deck = show.onDeck()  # devolve Episode ou None (video.py:688)
-    if on_deck is not None and is_allowed(on_deck, include_specials):
-        if last_seen is None or episode_key(on_deck) > last_seen:
-            return on_deck
-        log.debug("%s: onDeck %s abaixo do ultimo visto, descartado", show.title, on_deck.title)
-
-    # caminho por numeracao: ordenacao OBRIGATORIA, o plexapi nao ordena
-    unwatched = sorted(
-        (e for e in show.unwatched() if is_allowed(e, include_specials)),
-        key=episode_key,
-    )
-    if not unwatched:
-        log.debug("%s: sem episodios nao vistos", show.title)
-        return None
-
-    if last_seen is None:
-        return unwatched[0]
-
-    chosen = next((e for e in unwatched if episode_key(e) > last_seen), None)
-    if chosen is None:
-        log.debug("%s: sem episodios pendentes acima do ultimo visto", show.title)
-    return chosen
+RETRY_BACKOFF_SECONDS = (5, 15, 45)
 ```
 
-Porque funciona, verificado no fonte:
+Three attempts on every idempotent read: connecting, the watchlist, the GUID lookup, `unwatched()`.
+`Unauthorized` is re-raised immediately — retrying a bad token only hammers the API. After the last
+attempt, raise a `TransientError` carrying a greppable reason slug.
 
-- `show.onDeck()` — `video.py:688-693`. A escolha é inteiramente do servidor (`includeOnDeck=1`); devolve `None` e não levanta exceção quando não há On Deck.
-- `show.watched()` — `video.py:748-750`: `return self.episodes(viewCount__gt=0)`.
-- `show.unwatched()` — `video.py:752-754`: `return self.episodes(viewCount=0)`.
-- Um episódio deixado a meio tem `viewOffset > 0` e `viewCount == 0`, logo está em `unwatched()` e **não** em `watched()`. O `last_seen` nunca engole um episódio ainda pendente.
-- Nem `watched()` nem `unwatched()` ordenam: ambos delegam em `episodes()` sobre `/allLeaves` sem `sort` (`video.py:739-741`), e `fetchItems` preserva a ordem do XML. **A ordenação explícita é obrigatória, não redundante.**
-- `index` é o número do episódio e `parentIndex` o número da temporada (`video.py:988, 994`); `seasonNumber` faz o fallback via `_season` quando `parentIndex` é `None` (`video.py:1178-1185`).
+## Telling authentication from transient
 
-Resultados validados offline com tuplos: série virgem → `(1, 1)`; T1 saltada e T2 vista até E03 → `(2, 4)`; visto até à T5 com um episódio da T1 revisto → `(5, 3)`; série completa → `None`.
-
-## 3. Emparelhar por GUID com o âmbito restringido
-
-`plex.library.search()` constrói `/library/all` (`library.py:178`), que é **global ao servidor** — a própria docstring avisa "This is untested but seems to work. Use library section search when you can." Filtrar a posteriori por `librarySectionID`, o mesmo idioma que o plexapi usa em `LibrarySection._validateItems` (`library.py:1727`).
+It is **not verified** that Discover answers 401 for an invalid token. If it answers 400 or an empty
+body, a bad token looks transient forever: never notified, never backed off. Two mitigations, both
+needed:
 
 ```python
-def resolve_section_ids(plex, names: list[str]) -> set[int]:
-    """names: lista vinda de TV_LIBRARY (separada por virgulas)."""
-    ids: set[int] = set()
-    for raw in names:
-        name = raw.strip()
-        if not name:
-            continue
-        try:
-            ids.add(plex.library.section(name).key)  # .key == librarySectionID
-        except NotFound:
-            log.error("biblioteca inexistente: %s", name)
-    return ids
-
-
-def match_by_guid(plex, watchlist_item, section_ids: set[int]):
-    # forma documentada na docstring de watchlist(), myplex.py:948-949
-    results = plex.library.search(guid=watchlist_item.guid, libtype=watchlist_item.type)
-    return next((r for r in results if r.librarySectionID in section_ids), None)
-```
-
-`librarySectionID` é populado em `Video._loadData` (`video.py:51`). Alternativa mais barata considerada e rejeitada: `LibrarySection.getGuid(guid)` (`library.py:643-686`) já é scoped à secção, mas levanta `NotFound` em vez de devolver lista vazia e faz duas chamadas extra para guids não-`plex://`.
-
-## 4. Obter a playlist existente e verificar se é smart
-
-```python
-def resolve_playlist(plex, name: str):
-    """Devolve a playlist de destino, ou None. Levanta ConfigError em smart e em homonimas."""
-    # title=nome é o filtro parcial no servidor; title__iexact é o filtro exato do lado do
-    # cliente. É exatamente o que plex.playlist() faz por dentro (server.py:697), mas aqui
-    # é preciso contar os resultados, e plex.playlist() devolve só o primeiro.
-    matches = plex.playlists(title=name, title__iexact=name)
-
-    if len(matches) > 1:
-        keys = ", ".join(str(p.ratingKey) for p in matches)
-        raise ConfigError(f"{len(matches)} playlists com o titulo {name!r} (ratingKey {keys})")
-
-    playlist = matches[0] if matches else None
-    if playlist is not None and playlist.smart:  # truthiness: utils.cast(bool, None) -> None
-        raise ConfigError(f"a playlist {name!r} e smart e nao pode ser reconciliada")
-    return playlist
-```
-
-Nos dois casos o chamador regista ERROR, notifica com `kind="config"`, **não toca em nenhuma playlist** e termina com código 4 — é a classe "configuração inválida" de §8, não um erro transitório.
-
-Usar a semântica de `plex.playlist(nome)` (exato sem maiúsculas) e **não** `plex.playlists(title=nome)` sozinho: o segundo é correspondência parcial (`server.py:686`) e apanharia "Pendentes antigas". `NotFound` não desce de `BadRequest`, logo precisa da sua própria cláusula quando se usa `plex.playlist()` directamente.
-
-`playlist.smart` é `utils.cast(bool, ...)` (`playlist.py:70`), que devolve `None` quando o atributo falta no XML — daí o teste por truthiness. Em playlists smart o `BadRequest` é levantado do lado do **cliente** antes de qualquer pedido HTTP (`playlist.py:246, 282, 307`), logo a verificação defensiva é gratuita.
-
-## 5. Criar a playlist
-
-`_create` faz POST em `/playlists` com `smart=0` explícito (`playlist.py:383`), logo o caminho por omissão **nunca** cria uma smart. **Nunca chamar com lista vazia**: `playlist.py:366-367` levanta `BadRequest('Must include items to add when creating new playlist.')` do lado do cliente.
-
-```python
-if not wanted:
-    log.info("sem alteracoes")  # zero pendentes e playlist inexistente: no-op
-else:
-    playlist = Playlist.create(plex, title=PLAYLIST_NAME, items=wanted)
-```
-
-## 6. Reconciliar in loco
-
-`addItems`/`removeItems` fazem PUT/DELETE em `{playlist.key}/items` e devolvem `self`, preservando o `ratingKey` (`playlist.py:266-269, 289-292`). `_create` faz POST em `/playlists` e devolve um objeto **novo** com `ratingKey` novo (`playlist.py:364-386`) — é por isso que apagar e recriar quebra o pin do utilizador.
-
-`playlist.items()` é `cached_data_property` (`playlist.py:191-193`), invalidada só por `reload()` (`base.py:508, 570`). Nem `addItems` nem `removeItems` chamam `reload`.
-
-```python
-playlist.reload()
-current = {i.ratingKey: i for i in playlist.items()}
-wanted_by_key = {i.ratingKey: i for i in wanted}
-
-to_remove = [current[k] for k in current.keys() - wanted_by_key.keys()]
-to_add = [wanted_by_key[k] for k in wanted_by_key.keys() - current.keys()]
-
-if not to_remove and not to_add:
-    log.info("sem alteracoes")
-else:
-    if to_remove:
-        playlist.removeItems(to_remove)  # remover primeiro: usa a cache pre-mutacao
-        playlist.reload()
-    if to_add:
-        playlist.addItems(to_add)
-        playlist.reload()
-```
-
-Duas regras que parecem contraditórias e não são:
-
-- **Remover antes de adicionar** é o default, porque `removeItems` resolve `playlistItemID` via `_getPlaylistItemID` sobre a cache (`playlist.py:288, 131-136`) e uma cache obsoleta pós-`addItems` produz um `NotFound` espúrio.
-- **Exceto quando `to_remove` esvaziaria a playlist e `to_add` não é vazio** (substituição total): nesse caso adicionar primeiro, para nunca deixar a playlist transitoriamente vazia. NÃO VERIFICADO: se o servidor Plex apaga automaticamente uma playlist que fique com zero itens. `Playlist._section` contempla `items()` vazio como estado representável (`playlist.py:352-368`), mas o comportamento do servidor só se confirma contra o servidor real.
-
-Tratar `NotFound` em `removeItems` como não-erro idempotente: é levantado quando o item já não está lá (`playlist.py:131-136`).
-
-## 7. Apagar a playlist
-
-`delete()` devolve `None`, não `self` — não encadear.
-
-```python
-if not wanted and playlist is not None and delete_confirmed:
-    playlist.delete()  # DELETE {playlist.key} (playlist.py:359-361)
-    playlist = None
-```
-
-`delete_confirmed` implementa a salvaguarda do achado A3: só apagar quando a leitura da watchlist teve sucesso E (watchlist genuinamente vazia OU emparelhadas > 0 e nenhuma com pendentes), e só na **segunda** iteração consecutiva com conjunto desejado vazio. Na primeira, registar `playlist vazia confirmada na proxima iteracao` e não tocar em nada. Apagar é a única operação irreversível: quebra o pin (critério 15).
-
-## 8. Retentativas com backoff em leituras idempotentes
-
-3 tentativas com backoff 5/15/45 s para **toda** a leitura idempotente: ligação, watchlist, procura por GUID, `onDeck`/`watched`/`unwatched`. A leitura da watchlist é identificada em §8 como o único ponto frágil e não pode desistir à primeira.
-
-**Nunca aplicar a escritas** (`addItems`/`removeItems`/`delete`) sem antes reler o estado, para não duplicar efeitos.
-
-```python
-def with_retries(operation: Callable[[], T], what: str) -> T:
-    """Retenta leituras idempotentes. Erros de auth propagam de imediato, sem retentar."""
-    last_exc: Exception | None = None
-    for attempt, delay in enumerate(RETRY_DELAYS_SECONDS, start=1):
-        try:
-            return operation()
-        except Unauthorized:
-            raise  # auth nao e transitorio: propagar ja
-        except (BadRequest, NotFound):
-            raise  # erro de pedido: retentar nao ajuda
-        except Exception as exc:  # transitorio: rede, timeout, 5xx
-            last_exc = exc
-            log.warning(
-                "%s falhou (tentativa %d/%d): %s", what, attempt, len(RETRY_DELAYS_SECONDS), exc
-            )
-            if attempt < len(RETRY_DELAYS_SECONDS):
-                stop_event.wait(delay)
-    raise last_exc  # type: ignore[misc]
-```
-
-Uma série cuja avaliação falhe após as retentativas **não** pode desaparecer da playlist: contar o erro e abortar a reconciliação com WARNING, deixando a playlist como está (achado A2).
-
-## 9. Lock de instância única
-
-`fcntl.flock(LOCK_EX | LOCK_NB)` sobre um descritor mantido aberto durante toda a vida do processo: o kernel liberta o lock quando o processo morre, seja como for que morra. **Nunca** usar existência de ficheiro nem PID files — um `SIGKILL` a meio deixaria um lock órfão que sobrevive ao reinício do container (o `/tmp` persiste com `restart: unless-stopped`).
-
-```python
-import fcntl
-
-LOCK_PATH = "/tmp/plex-pendentes.lock"
-
-lock_fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o644)
 try:
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except OSError:
-    log.info("outra execucao em curso, a sair")
-    sys.exit(0)  # codigo 0, nao 4, nao erro
-# manter lock_fd aberto durante toda a vida do processo
+    shows = with_retries(lambda: account.watchlist(libtype="show"), ...)
+except TransientError:
+    revalidate_account(account)   # account.ping(), raises Unauthorized if the token is dead
+    raise
 ```
 
-## Armadilhas — todas verificadas no fonte
+and, at the loop level, three consecutive passes that cannot read the watchlist while the server is
+reachable are reclassified as suspected authentication.
 
-- NÃO `except BadRequest` antes de `except Unauthorized` (`exceptions.py:26`) — engole os erros de autenticação e destrói a política de §8.
-- NÃO assumir que `except BadRequest` apanha `NotFound` (`exceptions.py:11`) — não apanha.
-- NÃO ler `ep.parentIndex` cru em `max()`/`sorted()` — usar `ep.seasonNumber` (`video.py:1178-1185`).
-- NÃO confiar na ordem de `show.unwatched()` — não há `sort` nenhum (`video.py:739-741`).
-- NÃO ler `playlist.items()` depois de `addItems` sem `reload()` — cache obsoleta (`playlist.py:191`).
-- NÃO chamar `Playlist.create` com `items=[]` — `BadRequest` (`playlist.py:366`).
-- NÃO usar `plex.playlists(title=...)` para procurar a playlist — é correspondência parcial (`server.py:686`); usar `plex.playlist(title)`.
-- NÃO passar `maxresults` a `account.watchlist()` — é a única forma de truncar por acidente (`base.py:341-342`).
-- NÃO justificar a preferência por `isPlayed` com "`isWatched` não existe": existe como alias em `mixins/played_unplayed.py:23-26`. A preferência é estilística — `isPlayed` é o nome canónico.
-- NÃO replicar o padrão `algumaCoisa=0` em consultas heterogéneas: `unwatched()` funciona por um caso especial em `_checkAttrs` (`base.py:518-519`) que faz curto-circuito e salta a verificação dos restantes kwargs. Em `/allLeaves` é inofensivo porque todos os filhos são episódios.
+## The watch check between passes
 
-## Riscos por confirmar contra o servidor real
+```python
+server.history(maxresults=1)
+```
 
-Inverificáveis por inspeção do cliente. Nunca afirmar nenhuma destas como facto num documento:
+A single request, measured at 76-95 ms, against the 289 requests and ~41 s a full pass costs on a
+177-show state. **Deliberately not wrapped in retries and never fatal:** it is an optimisation, and if
+it fails the loop falls back to waiting out `INTERVAL_MINUTES`. See
+[ADR-009](../../../docs/decisions/adr-009-watch-check.md).
 
-- se o servidor mantém uma playlist existente depois de lhe remover todos os itens
-- se o On Deck recua ao rever um episódio antigo (assumido como verdadeiro, e é o que motiva a validação de A1)
-- se um token de conta autentica diretamente contra um PMS partilhado
-- se o Discover devolve 401 com token inválido, ou 200 com corpo vazio
-- se os itens de `account.watchlist()` trazem `guids` preenchidos antes de `reload()`
-- se o Plex permite várias playlists com o mesmo título para o mesmo utilizador
+## Nothing survives an iteration
+
+No caching of `MyPlexAccount`, `PlexServer` or `Show` objects between passes. `viewCount`,
+`viewedLeafCount` and `isPlayed` are captured at fetch time, so a carried-over object makes the script
+blind to what the user watched since. Only the HTTP session and the auth-notification flag survive.

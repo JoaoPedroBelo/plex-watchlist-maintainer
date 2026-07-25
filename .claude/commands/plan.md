@@ -1,73 +1,80 @@
 ---
-description: Planear uma alteração neste projeto: ler a spec, verificar se é preciso um ADR novo ou revisto, e só depois escrever código. ESPERAR confirmação do utilizador.
+description: Plan a change to this project: read the accepted ADRs, work out whether a new or revised ADR is needed, and only then write code. WAIT for the user to confirm.
 ---
 
-# Comando de Planeamento
+# Plan
 
-Criar um plano antes de escrever qualquer código. Neste projeto a spec é a fonte de verdade e os ADRs registam cada desvio — código que contradiga um ADR sem o revisar é um erro, mesmo que funcione.
+Produce a plan before writing any code. In this project the **accepted ADRs and the code are the
+source of truth**, and every design decision is recorded — code that contradicts an accepted ADR
+without superseding it is a defect even if it works.
 
-## Processo
+> The functional spec under `docs/specs/` and the plan under `docs/plans/` describe **version 1**,
+> whose design was replaced. They are historical records, deliberately left unchanged. **Do not plan
+> from them.** Start from [ADR-010](../../docs/decisions/adr-010-watchlist-as-output.md), which
+> describes the current design, and from `CLAUDE.md`.
 
-1. **Ler a spec** — `docs/specs/spec-plex-pendentes.md`, na secção relevante. Ler também `docs/specs/correcoes-aplicadas.md`: as correções C1 a C10 e os achados A1 a A26 sobrepõem-se ao texto original da spec e são o ground truth efetivo.
-2. **Reformular o requisito** — dizer em palavras próprias o que muda, e citar o número da secção da spec e o número do critério de aceitação de §9 que fica afetado.
-3. **Verificar a fronteira dos ADRs** — percorrer `docs/decisions/` e classificar a alteração:
-   - **coberta por um ADR existente** → citar o ADR e seguir
-   - **contradiz um ADR existente** → o ADR tem de ser revisto ou superseded **antes** do código; escrever a proposta de novo `## Estado` e as `## Consequências` alteradas
-   - **decisão nova de arquitetura** → é preciso um `adr-NNN-slug.md` novo, com o próximo número livre e nunca reutilizando um número
-   - **detalhe de implementação sem decisão** → sem ADR, seguir
-   Decisões que **sempre** exigem ADR: mudar de biblioteca ou de versão fixada, acrescentar uma dependência, introduzir estado persistente, mudar a estratégia de emparelhamento, mudar a estratégia de escolha do episódio, mudar de reconciliação in loco para outra coisa, mudar a política de erros.
-4. **Verificar afirmações sobre a API** — qualquer passo que dependa do comportamento do `plexapi` passa pelo agente `plexapi-verifier` e cita `ficheiro:linha`. Nunca planear a partir de memória sobre esta API: já falhou antes.
-5. **Verificar o impacto nas invariantes** — passar a alteração pela lista de `.claude/rules/plex-api.md` e dizer explicitamente que nenhuma é violada, ou qual é e porquê.
-6. **Criar o plano por passos** — fases ordenadas, cada uma com o ficheiro concreto e o teste que a prova. Ciclo TDD obrigatório: teste que falha primeiro.
-7. **Esperar confirmação** — é OBRIGATÓRIO ter aprovação explícita antes de tocar em código.
+## Process
 
-## Output Format
+1. **Read the current design** — `CLAUDE.md` for the invariants, ADR-010 for why the watchlist is the
+   output, and the accepted ADRs (004, 006, 007, 009, 010). Check the status header of any ADR you rely
+   on: five of the ten are superseded.
+2. **Restate the requirement** in your own words, and name the invariant or behaviour it touches.
+3. **Check the ADR boundary** — walk `docs/decisions/` and classify the change:
+   - **covered by an accepted ADR** → cite it and proceed
+   - **contradicts an accepted ADR** → the ADR must be superseded **before** the code. Draft the new
+     ADR, and mark the old one rather than editing it
+   - **a new architectural decision** → a new `adr-NNN-slug.md` with the next free number, never
+     reusing one
+   - **an implementation detail with no decision in it** → no ADR, proceed
+
+   Changes that **always** need an ADR: changing or unpinning a dependency, adding one, changing where
+   state lives or its format, changing the matching strategy, changing how the verdict is reached,
+   changing the error policy, and anything that adds a new write to the user's watchlist.
+4. **Verify claims about the API** — any step that depends on `plexapi` behaviour goes through the
+   `plexapi-verifier` agent and cites `file:line`. Never plan from memory about this API: the original
+   spec was wrong about it more than once.
+5. **Check the change against the data-loss invariants** and say explicitly that none is violated, or
+   which one is and why:
+   - no verdict, no write
+   - a partial failure abandons the whole plan
+   - the removal brake, including the "would remove everything" guard
+   - a corrupt state file raises rather than starting empty
+   - a hand-removed show is never resurrected
+   - the token never reaches a log
+6. **Say what the failure mode is.** This script deletes entries from a list the user curated by hand,
+   with no undo and no backup. For any change that touches a write path, state plainly what happens if
+   it is wrong, and how a dry run would reveal it.
+7. **Write the plan as ordered steps** — each with the concrete file and the test that proves it. TDD
+   is mandatory: the failing test comes first.
+8. **Wait for confirmation.** Explicit approval is REQUIRED before touching code.
+
+## Output format
 
 ```
-# Plano: [Nome da alteração]
+# Plan: [name of the change]
 
-## Requisito
-[2-3 frases] — spec §X, critério de aceitação N
+## What changes, and why
+[the requirement restated, and the invariant or behaviour it touches]
 
-## Impacto nos ADRs
-- ADR-NNN — [cobre / contradiz / nao aplicavel]: [porque]
-- ADR novo necessario: [SIM adr-NNN-slug / NAO]
+## ADR boundary
+[covered by / contradicts / new decision / no decision — with the ADR cited]
 
-## Invariantes verificadas
-- [invariante de plex-api.md] — [preservada / afetada: porque]
+## API claims to verify
+[each claim, and the file:line that confirms it]
 
-## Afirmacoes sobre a API a verificar
-- [afirmacao] → verificar em [ficheiro provavel]
+## Invariants
+[each data-loss invariant, and why this change does not violate it]
 
-## Fases
+## Failure mode
+[what happens if this is wrong, and how a dry run would show it]
 
-### Fase 1: [Nome]
-- [ ] Teste que falha: [ficheiro] — [o que assere]
-- [ ] Implementacao: [ficheiro] — [o que muda]
+## Steps
+1. [failing test] → [file]
+2. [implementation] → [file]
+...
 
-### Fase 2: [Nome]
-- [ ] ...
-
-## Documentacao a atualizar
-- [ ] docs/specs/correcoes-aplicadas.md — [se a alteracao divergir da spec]
-- [ ] docs/decisions/adr-NNN-slug.md — [se houver decisao nova]
-- [ ] README.md / docs/project/*.md — [se mudar configuracao ou operacao]
-
-## Riscos
-- ALTO/MEDIO/BAIXO: [descricao]
-
-## Complexidade estimada: [ALTA/MEDIA/BAIXA]
-
-**A ESPERAR CONFIRMACAO**: seguir com este plano? (sim/nao/alterar)
+## Out of scope
+[what this deliberately does not do]
 ```
 
-## Importante
-
-- **NUNCA** escrever código antes da confirmação do utilizador
-- **NUNCA** editar `docs/specs/spec-plex-pendentes.md` — as divergências vão para `docs/specs/correcoes-aplicadas.md`
-- Os ADRs não são renumerados nem reescritos retroativamente: um ADR errado é superseded por um novo
-- Os testes são obrigatórios — cada fase inclui a tarefa de teste
-
-## Argumentos
-
-$ARGUMENTS — descrever a alteração a planear
+Then stop and wait.
