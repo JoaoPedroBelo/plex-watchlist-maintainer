@@ -177,9 +177,9 @@ The taxonomy is in [ADR-007](../decisions/adr-007-error-policy.md). What matters
 ```python
 try:
     ...
-except Unauthorized:      # MUST be first: it is a subclass of BadRequest
+except Unauthorized:  # MUST be first: it is a subclass of BadRequest
     raise
-except NotFound:          # does NOT descend from BadRequest; needs its own clause
+except NotFound:  # does NOT descend from BadRequest; needs its own clause
     ...
 except (requests.RequestException, BadRequest) as exc:
     ...

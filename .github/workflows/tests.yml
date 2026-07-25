@@ -1,13 +1,23 @@
 name: Tests
 
+# One workflow, so the publish step can depend on the checks. Split across two workflows
+# they run in parallel, and a commit that breaks the tests still publishes :latest — which
+# then reaches production on Watchtower's next pass. That happened once; hence `needs`.
+
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+  packages: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -37,19 +47,18 @@ jobs:
       - name: Run tests
         run: pytest -q
 
-  docker:
+  image:
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v5
 
-      # The image is the only artefact users actually run. A build that fails because a
-      # module was left out of the COPY line has to be caught here, not by whoever tries
-      # to start the container.
+      # The image is the only artefact anyone actually runs. A module left out of the COPY
+      # line is invisible to every other check and kills the container at startup.
       - name: Build the image
         run: docker build -t plex-watchlist-maintainer:ci .
 
-      # An invalid configuration must exit 4, not crash on a missing import. This is the
+      # Invalid configuration must exit 4, not crash on a missing import. This is the
       # cheapest end-to-end proof that everything main.py imports is inside the image.
       - name: Exit code 4 on invalid configuration
         run: |
@@ -59,3 +68,41 @@ jobs:
           set -e
           echo "exit code: $code"
           test "$code" -eq 4
+
+  publish:
+    needs: [test, image]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/plex-watchlist-maintainer
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

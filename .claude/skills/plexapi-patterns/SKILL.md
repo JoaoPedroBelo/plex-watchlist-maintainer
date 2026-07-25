@@ -118,9 +118,9 @@ error, not a transient one.
 ```python
 try:
     ...
-except Unauthorized:      # MUST come first
+except Unauthorized:  # MUST come first
     raise
-except NotFound:          # needs its own clause
+except NotFound:  # needs its own clause
     ...
 except (requests.RequestException, BadRequest) as exc:
     ...
@@ -151,7 +151,7 @@ needed:
 try:
     shows = with_retries(lambda: account.watchlist(libtype="show"), ...)
 except TransientError:
-    revalidate_account(account)   # account.ping(), raises Unauthorized if the token is dead
+    revalidate_account(account)  # account.ping(), raises Unauthorized if the token is dead
     raise
 ```
 
