@@ -1,233 +1,159 @@
-# Contribuir
+# Contributing
 
-Projeto de uma pessoa. Não há PR review de terceiros, não há CI a segurar erros. Estas regras existem para
-proteger o projeto de quem o escreveu daqui a seis meses, quando já não se lembrar de nada.
+Contributions are welcome. Be aware of what this program does before changing it: it **removes shows
+from a user's Plex watchlist**, with no undo and no automatic backup. The rules below are not
+ceremony — most of them exist because a specific failure was possible or actually happened.
 
-## Preparar o ambiente
-
-Depois de clonar, uma vez:
+## Setting up
 
 ```bash
+git clone https://github.com/JoaoPedroBelo/plex-watchlist-maintainer.git
+cd plex-watchlist-maintainer
+
 python3 -m venv .venv
-./.venv/bin/pip install -r requirements-dev.txt
-chmod +x .claude/hooks/*.sh
+.venv/bin/pip install -r requirements-dev.txt
+
+.venv/bin/python -m pytest -q      # should be green before you change anything
 ```
 
-O `chmod` não é opcional: o Git preserva o bit de execução, mas um `.zip`, um *checkout* em Windows ou uma
-cópia manual perdem-no, e um hook sem esse bit **falha aberto** — sai com 126 e o Claude Code segue em frente
-com um aviso. Nesse estado, o hook que protege a spec e o que impede o token de ir para o transcript deixam de
-proteger nada. Os comandos em `.claude/settings.json` invocam os hooks com o prefixo `bash`, precisamente para
-que o bit não seja a única linha de defesa; o `chmod` mantém-se recomendado para quem os corra à mão.
+You do **not** need a Plex server to work on this. The decision logic in `sync.py` is pure and tested
+against plain data, and everything in `main.py` is tested with fakes from `tests/conftest.py`. If you do
+have a server, `DRY_RUN=true` is the only safe way to point the code at it.
 
-Sintoma a reconhecer: um hook que sai com **126** significa bit de execução em falta, não um erro no script.
+## Before writing code
 
-`ruff` e `pytest` vivem no virtualenv. Os hooks correm num shell não interativo que não o ativa, por isso o
-`format-on-edit.sh` procura o `ruff` no `PATH` **e** em `.venv/bin/ruff`.
+1. **Read `CLAUDE.md`.** It holds the domain invariants. They are short, and each one corresponds to a
+   way this program can destroy data.
+2. **Check the ADRs**, and check their **status**: five of the ten are superseded. `docs/README.md` has
+   the index. The spec under `docs/specs/` and the plan under `docs/plans/` describe version 1 and are
+   historical — do not design from them.
+3. **Work out whether you need an ADR** (see below).
+4. **Never assert `plexapi` behaviour from memory.** Read the installed 4.18.2 source and cite
+   `file:line`. The original spec was wrong about this API more than once, and each mistake was a bug.
 
-## Antes de escrever código
+## Workflow
 
-1. **Ler a spec.** [`docs/specs/spec-plex-pendentes.md`](../specs/spec-plex-pendentes.md) é a fonte de verdade
-   do comportamento. Não é um documento histórico — descreve o que o script tem de fazer, incluindo os casos
-   limite obrigatórios (§6) e os critérios de aceitação (§9).
-2. **Ler as correções.** [`docs/specs/correcoes-aplicadas.md`](../specs/correcoes-aplicadas.md) lista o que foi
-   corrigido no original e porquê. Várias correções contradizem o texto literal da spec inicial e **mandam
-   sobre ele**. Em particular: a validação do resultado de `onDeck()` contra o último visto por numeração, e a
-   precedência da regra de numeração sobre o caso "episódio a meio".
-3. **Ler os ADRs relevantes.** [`docs/decisions/`](../decisions/) explica porque é que cada decisão foi tomada
-   e o que se rejeitou. Se estiveres a considerar uma alternativa, é provável que ela esteja lá, rejeitada,
-   com a razão escrita.
-4. **Ler o plano.** [`docs/plans/2026-07-25-plex-pendentes-implementation-plan.md`](../plans/2026-07-25-plex-pendentes-implementation-plan.md)
-   tem as tarefas por ordem, com o ciclo TDD explícito. Seguir a ordem — as tarefas estão sequenciadas por
-   dependência.
+### TDD, mandatory
 
-## Fluxo de trabalho
-
-```
-ler a spec  ->  escrever o teste que falha  ->  implementar  ->  ruff  ->  pytest  ->  commit
-```
-
-### TDD, obrigatório
-
-Nenhuma alteração de comportamento entra sem um teste que falhava antes. O ciclo é explícito no plano e é
-sempre o mesmo:
-
-1. **Escrever o teste primeiro.** Declarar por escrito a razão exata pela qual vai falhar.
-2. **Correr e confirmar que falha** — `pytest -q tests/test_x.py`, `Esperado: FALHA — <razão>`. Um teste que
-   passa antes da implementação não está a testar nada.
-3. **Implementar o mínimo** para o teste passar.
-4. **Correr e confirmar que passa** — `Esperado: PASSA.`
-5. **Refatorar** se fizer falta, com os testes a segurar.
-6. **Commit.**
-
-Cada critério de aceitação da spec §9 tem de ter o seu teste. Dois merecem atenção especial porque a spec
-original, tal como escrita, fazia-os falhar:
-
-- **Critério 11** — série com a temporada 1 saltada e a 2 vista tem de apontar para a 2. O fallback ingénuo
-  (primeiro de `unwatched()` ordenado) devolvia S01E01.
-- **Critério 16** — série vista até à temporada 5, rever um episódio da 1 tem de continuar a apontar para a 5.
-  Este falha mesmo com a correção do fallback se o resultado de `onDeck()` não for validado, porque o On Deck
-  do servidor recua quando se revê um episódio antigo.
-
-Escrever estes dois testes **antes** de tocar na função de escolha do episódio.
-
-### Testar sem servidor Plex
-
-A suite corre sem rede e sem servidor. As funções de decisão são puras e recebem objetos falsos que imitam a
-superfície do `plexapi` que o código usa. Como se constroem esses objetos está em
-[`coding-standards.md`](./coding-standards.md#testar-sem-servidor-plex).
-
-Regra dura: **nenhum teste faz rede.** Se um teste precisa de um servidor, está mal desenhado.
-
-### Verificar antes de commitar
+Write the failing test first. This is not a preference here: the invariants are all about what must
+*not* happen, and the only way to know a guard works is to watch it fail without it.
 
 ```bash
-ruff format .            # formatar
-ruff check .             # lint
-pytest -q                # testes
-docker compose config    # validar o compose
-docker compose build     # confirmar que a imagem constrói
+.venv/bin/python -m pytest -q tests/test_sync.py    # red
+# implement
+.venv/bin/python -m pytest -q tests/test_sync.py    # green
 ```
 
-Ou o comando agregado: `/verify` (definido em [`.claude/commands/verify.md`](../../.claude/commands/verify.md)).
+Decision logic goes in `sync.py` and is tested with plain dicts. If a rule is hard to test, it is
+probably in the wrong module.
+
+### Verify before committing
+
+```bash
+.venv/bin/python -m pytest -q
+.venv/bin/python -m ruff check .
+.venv/bin/python -m ruff format --check .
+```
+
+CI runs the same three, plus a build of the image which it then runs with no configuration and requires
+to exit 4. That last one exists because a module missing from the Dockerfile's `COPY` line is invisible
+to every other check.
 
 ## Commits
 
-**Conventional commits com escopo obrigatório.** Mensagens em **inglês**, mesmo com a documentação em pt-PT.
-
-### Formato
+Conventional commits with a mandatory scope:
 
 ```
-<tipo>(<escopo>): <descrição no imperativo, minúscula, sem ponto final>
+<type>(<scope>): <description in English, imperative>
 
-<corpo opcional: o porquê, não o quê>
+<body: why, not what. What is in the diff>
 ```
 
-### Tipos
-
-`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`
-
-### Escopos
-
-| Escopo   | O que cobre                                                              |
-| -------- | ------------------------------------------------------------------------ |
-| `core`   | Loop, configuração, logging, sinais, lock, healthcheck                   |
-| `plex`   | Tudo o que fala com o `plexapi`: watchlist, emparelhamento, playlist     |
-| `docker` | `Dockerfile`, `docker-compose.yml`, entrypoint, imagem                    |
-| `docs`   | `docs/`, `README.md`, `CLAUDE.md`                                        |
-| `tests`  | Testes e fixtures                                                        |
-| `ci`     | Automação, hooks, `.claude/`                                             |
-
-### Exemplos
+- **Types**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`
+- **Scopes**: `core`, `plex`, `docker`, `docs`, `tests`, `ci`
+- **Never add AI attribution** anywhere — not in commits, not in PR descriptions, not in comments.
 
 ```
-feat(plex): validate onDeck result against highest watched episode
-fix(plex): filter library search results by librarySectionID
-fix(core): parse boolean env vars explicitly instead of bool(os.getenv())
-feat(core): install SIGTERM handler and sleep in short slices
-test(plex): cover acceptance criteria 11 and 16 for episode choice
-docs(docs): record spec correction for partial-failure handling
-chore(docker): pin python-plexapi to 4.18.2
+feat(plex): treat specials as unwatched when INCLUDE_SPECIALS is set
+fix(core): never remove a show whose verdict is None
+docs(core): supersede ADR-001 now that the watchlist is written to
 ```
-
-Nunca acrescentar linhas de atribuição a ferramentas nas mensagens de commit.
 
 ## Branches
 
-- `feat/<slug-em-inglês>` — funcionalidade nova
-- `fix/<slug-em-inglês>` — correção
-- `docs/<slug-em-inglês>` — só documentação
+`feat/<slug>` or `fix/<slug>`, in English. Push to `main` publishes a new image: the release workflow
+builds and pushes `:latest` on every push to the default branch.
 
-Trabalho pequeno pode ir direto para a branch principal. Alterações que toquem na lógica de escolha do
-episódio ou na reconciliação da playlist vão numa branch, porque são as duas partes onde um erro é destrutivo.
+## When to write a new ADR
 
-## Quando escrever um ADR novo
+Write one when the change alters a design decision, not when it alters code. Always needed for:
 
-Um ADR regista uma decisão de **desenho**, não uma implementação. Escrever um novo quando:
+- changing or unpinning a dependency, or adding one
+- changing where state lives, or its format
+- changing the matching strategy
+- changing how the verdict is reached
+- changing the error policy
+- **adding any new write to the user's watchlist**
 
-- Se muda o **destino da escrita** (playlist → *lists* de conta, por exemplo)
-- Se muda a **estratégia de escolha do episódio**
-- Se muda a **forma de emparelhamento** entre a Watchlist e a biblioteca
-- Se introduz **estado persistente** de qualquer tipo (o que contraria
-  [ADR-002](../decisions/adr-002-stateless-script.md) e precisa de justificação forte)
-- Se muda a **versão fixada do `plexapi`**
-- Se muda a **política de erros** (o que é transitório, o que é configuração, o que notifica)
-- Se se sai da estrutura de ficheiro único
-- Se se rejeita ou reverte uma decisão de um ADR existente
+Not needed for a bug fix, a refactor with no behaviour change, or an implementation detail.
 
-Não escrever um ADR para escolhas de implementação que um leitor do código percebe sozinho.
+### Superseding
 
-### Formato
+**Never edit an ADR to make it agree with new code.** That destroys the record of why the old decision
+was made, which is the only thing an ADR is for. Instead:
 
-Ficheiro `docs/decisions/adr-NNN-slug.md`, numeração com 3 dígitos, slug kebab-case em inglês, **numeração
-sequencial e nunca reutilizada nem renumerada**. Estrutura fixa, sempre nesta ordem e sem mais nenhuma secção:
+1. Write the new ADR with the next free number, never reusing one.
+2. In its `## Status`, list what it supersedes.
+3. In each superseded ADR, replace the status and add a banner at the top pointing forward. Leave the
+   body untouched.
+
+ADR-010 and the five it supersedes are the worked example.
+
+### Format
 
 ```markdown
-# ADR-009: Título em pt-PT
+# ADR-NNN: Title in English
 
-## Estado
+## Status
 
-Aceite
+Accepted / Superseded by `[ADR-NNN](./adr-nnn-slug.md)`
 
-## Contexto
+## Context
 
-<que problema existia, que restrições>
+What forced a decision. The alternatives considered, each with why it was rejected — a rejected
+alternative with no reason is the part future readers will need and not find.
 
-As principais alternativas consideradas foram:
+## Decision
 
-- **Alternativa A**: descrição e porque não
-- **Alternativa B**: descrição e porque não
-- **Alternativa C**: a escolhida
+What was decided, concretely enough to check code against.
 
-## Decisão
+## Consequences
 
-Vamos usar **X**.
+**Positive:** what this buys.
 
-- <detalhe>
-- <detalhe com ficheiros ou configurações concretas em backticks>
-
-## Consequências
-
-**Positivas:**
-
-- <bullet>
-
-**Negativas:**
-
-- <bullet>
+**Negative:** what it costs. Be honest here. An ADR with no negatives has not been thought through, and
+the negatives are what the next person needs when they come to supersede it.
 ```
 
-Um ADR que emenda outro declara-o no estado:
-`Aceite (emenda [ADR-005: Escolha do episódio](../decisions/adr-005-choosing-the-episode.md))`.
+## Language
 
-Reverter uma decisão **não** é apagar o ADR — é escrever um novo que a substitui e atualizar o estado do
-antigo.
+- **English** for all prose, documentation, comments, log messages and identifiers.
+- The historical documents under `docs/specs/` and `docs/plans/`, and the bodies of superseded ADRs, are
+  in European Portuguese and are deliberately left that way. Do not translate them.
+- Log timestamps in UTC with a `Z` suffix.
+- No emojis outside the README.
 
-## Alterar a spec
+## What never to do
 
-A spec é a fonte de verdade do comportamento, por isso mexer nela tem um custo processual deliberado.
-
-**Qualquer alteração ao comportamento definido na spec tem de ser registada em
-[`docs/specs/correcoes-aplicadas.md`](../specs/correcoes-aplicadas.md).** Uma entrada por alteração, com:
-
-- o que a spec dizia
-- o que passa a dizer
-- porque é que a versão antiga estava errada (de preferência com o critério de aceitação que falhava)
-- o que mais foi tocado por coerência
-
-Sem esse registo, uma alteração à spec é indistinguível de um lapso, e daqui a seis meses ninguém sabe se o
-código está errado ou se a spec é que mudou.
-
-O ficheiro original em `~/Downloads/spec-plex-pendentes.md` **nunca é modificado**. A cópia versionada é
-`docs/specs/spec-plex-pendentes.md`.
-
-## O que nunca fazer
-
-- **Escrever na Watchlist.** Nem em testes.
-- **Commitar o `.env`** ou qualquer token, nem truncado, nem em comentários, nem em fixtures de teste.
-- **Registar o token** em nenhum log, em nenhum nível.
-- **Subir o logger do `plexapi`** acima de `WARNING`.
-- **Apagar e recriar a playlist** para a atualizar.
-- **Mudar a versão do `plexapi`** sem ADR e sem correr a suite completa contra o servidor real.
-- **Acrescentar dependências.** O projeto tem uma: `python-plexapi`. Uma segunda precisa de justificação.
-- **Mencionar ferramentas de IA** em código, comentários, documentação ou mensagens de commit.
-- **Usar emojis** em qualquer ficheiro deste repositório.
+- **Remove a show that has no verdict.** `None` means "could not judge", not "finished".
+- **Let a read failure cause a write.** If one show cannot be evaluated, the whole plan is abandoned.
+- **Weaken the removal brake**, including its "would remove everything" guard.
+- **Start with an empty state when the state file is corrupt.** That silently turns every
+  script-removed show into a hand-removal, and none of them ever come back.
+- **Resurrect a show the user removed by hand.**
+- **Match by title.**
+- **Log the token**, in any form, or raise the `plexapi` logger above `WARNING`.
+- **Catch `BadRequest` before `Unauthorized`.**
+- **Swallow an exception.** Every `except` logs and decides.
+- **Commit the environment file**, `data/` or `backups/`. They hold a real token and a real watchlist.
+- **Edit a superseded ADR** to make it agree with the code.
