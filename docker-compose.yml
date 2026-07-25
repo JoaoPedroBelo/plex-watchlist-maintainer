@@ -1,7 +1,11 @@
 services:
   watchlist:
-    build: .
-    image: plex-watchlist-maintainer:1.0.0
+    # Pulled, not built. Watchtower can only compare a running container against a
+    # registry, so a locally built image would silently opt out of unattended updates —
+    # which is the whole reason release.yml publishes this in the first place. To run a
+    # local change instead, build it yourself and point the tag here:
+    #   docker build -t plex-watchlist-maintainer:dev . && edit image: below
+    image: ghcr.io/joaopedrobelo/plex-watchlist-maintainer:latest
     container_name: plex-watchlist-maintainer
 
     # The loop lives in the entrypoint, so the container is meant to stay up. The error
@@ -14,6 +18,11 @@ services:
     init: true
 
     env_file: .env
+
+    # Opt in to unattended updates. Watchtower only touches containers carrying this
+    # label, so it has to be here and not on the Watchtower side.
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
 
     # The state file is not a cache. It records which shows the script took out of the
     # watchlist, and that is the only thing that tells its own removals apart from the
@@ -40,3 +49,9 @@ services:
 
 volumes:
   state:
+    # Pinned to a literal name instead of the compose default of <project>_state. The
+    # deployed container already uses this volume, and a renamed volume would not be an
+    # empty-but-equivalent start: the script would find no record of its own removals and
+    # would treat every show it had taken out as removed by hand, so none of them would
+    # ever come back.
+    name: plex-pendentes-estado
