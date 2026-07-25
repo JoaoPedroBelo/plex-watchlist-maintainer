@@ -109,7 +109,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'Lembretes pos-compactacao: (1) A Watchlist e somente-leitura: nunca escrever nela. (2) Nunca registar o PLEX_TOKEN nem elevar o logger plexapi acima de WARNING. (3) Reconciliar a playlist in loco com addItems/removeItems: nunca apagar e recriar. (4) Qualquer falha de leitura deixa a playlist como esta. (5) O loop so termina por erro de configuracao, com exit 4.'"
+            "command": "echo 'Post-compaction reminders: (1) The watchlist is this program output: it is both read and written, and there is no playlist and no episode selection (ADR-010). (2) Never log the PLEX_TOKEN and never raise the plexapi logger above WARNING. (3) A read failure never writes: a None verdict never removes, and if any show fails after retries the whole plan is abandoned. (4) The removal brake is not optional: MAX_REMOVALS_PER_RUN caps removals per pass, and a plan that would empty the watchlist is refused. (5) A show the user removed by hand is forgotten permanently, never resurrected. (6) The loop only terminates on a configuration error, with exit 4.'"
           }
         ]
       }

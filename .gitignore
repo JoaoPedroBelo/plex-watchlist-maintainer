@@ -1,10 +1,10 @@
-# Segredos — o .env tem o PLEX_TOKEN, que é equivalente a uma password
+# Secrets — .env holds the PLEX_TOKEN, which is equivalent to a password
 .env
 .env.*
 *.env
 !.env.example
 
-# Overrides locais do compose
+# Local compose overrides
 docker-compose.override.yml
 
 # Python
@@ -13,39 +13,39 @@ __pycache__/
 *.egg-info/
 .Python
 
-# Ferramentas
+# Tooling
 .pytest_cache/
 .ruff_cache/
 .coverage
 coverage.xml
 htmlcov/
 
-# Ambientes virtuais
+# Virtual environments
 .venv/
 venv/
 env/
 
-# Logs (o script escreve só para stdout; isto é para artefactos locais)
+# Logs (the script only writes to stdout; this is for local artefacts)
 *.log
 
-# Cache de render de diagramas mermaid (extensão de editor)
+# Mermaid diagram render cache (editor extension)
 .mermaid/
 docs/**/.mermaid/
 
-# Sistema operativo
+# Operating system
 .DS_Store
 Thumbs.db
 
-# Editores
+# Editors
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 
-# Estado local (fora do Docker). No container vive no volume.
+# Local state (outside Docker). Inside the container it lives on the volume.
 data/
 
-# Backups da watchlist. Contêm a lista real de séries do utilizador (títulos e GUIDs)
-# e são dados pessoais: nunca entram no repositório.
+# Watchlist backups. They hold the user's real show list (titles and GUIDs)
+# and are personal data: they never enter the repository.
 backups/

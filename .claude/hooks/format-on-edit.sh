@@ -21,7 +21,7 @@ RUFF="${CLAUDE_PROJECT_DIR:-.}/.venv/bin/ruff"
 if command -v ruff &>/dev/null; then
   RUFF="ruff"
 elif [ ! -x "$RUFF" ]; then
-  echo "[format-on-edit] ruff nao encontrado (nem no PATH nem em .venv/bin) — nada formatado" >&2
+  echo "[format-on-edit] ruff not found (neither on PATH nor in .venv/bin) — nothing formatted" >&2
   exit 0
 fi
 
