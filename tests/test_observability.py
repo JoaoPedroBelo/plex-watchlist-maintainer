@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import io
 import logging
+from datetime import date
 
 import pytest
-from conftest import FakeSection, FakeServer
+from conftest import FakeSection, FakeServer, ep
 
 from main import (
     SLOW_ITERATION_FLOOR_SECONDS,
@@ -18,6 +19,7 @@ from main import (
     match_show,
     setup_logging,
     slow_iteration_budget,
+    warn_about_missing_air_dates,
 )
 
 
@@ -120,6 +122,62 @@ class TestDuplicateLogLevel:
         match_show(server, item, {3})
 
         assert not any("duplicada" in r.getMessage() for r in caplog_at_debug.records)
+
+
+class TestMissingAirDateWarning:
+    """Measured on the real server: one WARNING per episode read meant 18 consecutive
+    lines for a single badly tagged series, and 25 in the first 40 seconds."""
+
+    @pytest.fixture
+    def caplog_at_debug(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="pendentes")
+        return caplog
+
+    def test_one_line_summarises_every_undated_chosen_episode(self, caplog_at_debug):
+        chosen = [
+            ep(1, 1, show="Money Heist", aired=None),
+            ep(1, 2, show="World War II", aired=None),
+            ep(2, 1, show="Andor", aired=date(2024, 1, 1)),
+        ]
+
+        warn_about_missing_air_dates(chosen, "airdate")
+
+        warnings = [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "2 de 3" in message
+        assert "Money Heist S01E01" in message
+        assert "Andor" not in message
+
+    def test_nothing_is_said_when_every_episode_has_a_date(self, caplog_at_debug):
+        chosen = [ep(1, 1, aired=date(2024, 1, 1))]
+
+        warn_about_missing_air_dates(chosen, "airdate")
+
+        assert not [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
+
+    def test_title_order_makes_the_air_date_irrelevant(self, caplog_at_debug):
+        """Ordering by title never looks at the air date, so there is nothing to warn
+        about even when every episode is undated."""
+        chosen = [ep(1, 1, aired=None), ep(1, 2, aired=None)]
+
+        warn_about_missing_air_dates(chosen, "title")
+
+        assert not [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
+
+    def test_a_long_list_is_truncated_with_a_count(self, caplog_at_debug):
+        chosen = [ep(1, n, show=f"Série {n}", aired=None) for n in range(1, 13)]
+
+        warn_about_missing_air_dates(chosen, "airdate")
+
+        message = [r for r in caplog_at_debug.records if r.levelno == logging.WARNING][0]
+        assert "12 de 12" in message.getMessage()
+        assert "e mais 7" in message.getMessage()
+
+    def test_an_empty_playlist_says_nothing(self, caplog_at_debug):
+        warn_about_missing_air_dates([], "airdate")
+
+        assert not caplog_at_debug.records
 
 
 class TestNoisyLibraryLoggers:

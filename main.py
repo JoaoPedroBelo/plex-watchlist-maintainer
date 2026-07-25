@@ -397,6 +397,31 @@ def exclusion_reason(
     return "sem episodio elegivel"
 
 
+def warn_about_missing_air_dates(chosen: Sequence[EpisodeRef], order: str) -> None:
+    """One WARNING per iteration for the chosen episodes that have no air date.
+
+    A missing air date only has a visible consequence when the playlist is ordered by
+    air date, and only for the episodes that actually go in: those sort last. Warning per
+    episode read — the previous behaviour — produced dozens of lines per iteration for a
+    single badly tagged series, none of them actionable.
+    """
+    if order != "airdate":
+        return
+    undated = [ref for ref in chosen if ref.aired is None]
+    if not undated:
+        return
+
+    sample = ", ".join(f"{ref.show_title} {ref.code}" for ref in undated[:5])
+    if len(undated) > 5:
+        sample += f", e mais {len(undated) - 5}"
+    log.warning(
+        "%d de %d episodios escolhidos nao tem data de estreia e ficam no fim da playlist: %s",
+        len(undated),
+        len(chosen),
+        sample,
+    )
+
+
 def slow_iteration_budget(matched_shows: int) -> float:
     """How long an iteration may take before it is worth a WARNING.
 
@@ -675,8 +700,12 @@ def _to_ref(episode, show_title: str) -> EpisodeRef | None:
     if isinstance(aired, datetime):
         aired = aired.date()
     if aired is None:
-        log.warning(
-            "episodio sem data de estreia: %s S%02dE%02d — ordena por ultimo",
+        # DEBUG, not WARNING: this runs for every watched and unwatched episode of every
+        # show, so a series with undated episodes produced dozens of identical warnings
+        # per iteration. It only has consequences for the episode actually chosen, and
+        # only when ordering by air date — which is where the WARNING now lives.
+        log.debug(
+            "episodio sem data de estreia: %s S%02dE%02d",
             show_title,
             season,
             number,
@@ -1218,6 +1247,7 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
         )
         raise PartialIterationError(failures)
 
+    warn_about_missing_air_dates(chosen, cfg.order)
     desired = sort_episodes(chosen, cfg.order)
     state.consecutive_empty = state.consecutive_empty + 1 if not desired else 0
 
