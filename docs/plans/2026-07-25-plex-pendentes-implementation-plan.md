@@ -1,5 +1,14 @@
 # Plano de Implementação — Plex Pendentes
 
+> [!WARNING]
+> **Historical document. Superseded and kept for the record.**
+>
+> This is the task-by-task implementation plan for **version 1**, whose design was replaced: see [ADR-010](../decisions/adr-010-watchlist-as-output.md).
+>
+> It is deliberately left unchanged and untranslated: rewriting it would destroy the record of
+> how the project was originally designed. For how the code behaves today, read the
+> [README](../../README.md) and the accepted ADRs.
+
 > **Estado deste plano (2026-07-25, revisto):** o código **já está implementado** no repositório (`main.py`, `healthcheck.py`, `Dockerfile`, `docker-compose.yml`, `tests/`) e a bateria de testes passa. Este plano passou a ser um documento de **referência histórica** da sequência de trabalho, não uma lista de tarefas por fazer, e as caixas `- [ ]` leem-se como "o que a tarefa cobria". Em caso de divergência manda a **spec**, depois o código, e só depois o plano. Duas divergências conhecidas e deliberadas: os ficheiros de teste no repositório estão agrupados por assunto e não um por tarefa (`tests/test_config.py`, `test_token_masking.py`, `test_episode_choice.py`, `test_episode_refs.py`, `test_matching.py`, `test_watchlist.py`, `test_ordering_and_reconcile.py`, `test_reconcile.py`, `test_iteration.py`, `test_error_policy.py`, `test_loop_and_lock.py`), e as versões fixadas em `requirements.txt` / `requirements-dev.txt` / `pyproject.toml` são as que estão no repositório, não as que os blocos da Tarefa 1 mostram.
 >
 > **Os nomes de teste dentro das tarefas não foram reconciliados com o repositório** — são os nomes que a tarefa propunha ao ser escrita. A **única** tabela garantidamente fiel a `tests/` é a de "Validação contra os critérios de aceitação" no fim do documento (correção X7): é por ela que se responde a "este critério está coberto, e por que teste?".

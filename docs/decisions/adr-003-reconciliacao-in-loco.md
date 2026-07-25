@@ -1,8 +1,14 @@
 # ADR-003: Reconciliação In Loco da Playlist
 
-## Estado
+> [!IMPORTANT]
+> **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** There is no playlist any more, so there is nothing to reconcile in place.
+>
+> The text below is kept unchanged as the record of the v1 design. **It does not describe the
+> current code.**
 
-Aceite
+## Status
+
+Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
 ## Contexto
 

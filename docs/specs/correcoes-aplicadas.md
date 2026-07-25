@@ -1,5 +1,14 @@
 # Correções aplicadas à spec
 
+> [!WARNING]
+> **Historical document. Superseded and kept for the record.**
+>
+> This records the corrections applied to the original **version 1** specification. It is a record of how that spec was fixed, not a description of current behaviour.
+>
+> It is deliberately left unchanged and untranslated: rewriting it would destroy the record of
+> how the project was originally designed. For how the code behaves today, read the
+> [README](../../README.md) and the accepted ADRs.
+
 Este ficheiro é o registo, linha a linha, do que mudou entre a **v1.0** da spec (o documento original do utilizador) e a **v1.1** publicada em [`spec-plex-pendentes.md`](./spec-plex-pendentes.md). Cada entrada diz o que estava errado, o que passou a estar, e qual o critério de aceitação de §9 que deixaria de passar sem a correção.
 
 Serve dois propósitos: dar ao utilizador uma leitura rápida do que foi tocado sem ter de comparar dois documentos, e servir de justificação escrita para cada desvio face ao original — nenhuma alteração à spec foi feita por preferência estilística.

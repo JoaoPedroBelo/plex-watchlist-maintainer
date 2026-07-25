@@ -1,8 +1,14 @@
 # ADR-008: Destino da Escrita — Playlist do Servidor, a Revisitar
 
-## Estado
+> [!IMPORTANT]
+> **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** The output is not a playlist. It is the watchlist itself.
+>
+> The text below is kept unchanged as the record of the v1 design. **It does not describe the
+> current code.**
 
-Aceite — a revisitar
+## Status
+
+Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
 ## Contexto
 

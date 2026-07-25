@@ -1,25 +1,46 @@
-# Documentação
+# Documentation
 
-Documentação do projeto **Plex Pendentes** — script Python que mantém uma playlist no Plex com o próximo episódio por ver de cada série da Watchlist do utilizador. A Watchlist é a entrada (somente-leitura), a playlist é a saída.
+Documentation for **Plex Watchlist Maintainer** — a Python script that keeps a Plex watchlist showing
+only the shows that still have something left to watch. The watchlist is both the input and the
+output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 
-## Mapa
+> [!IMPORTANT]
+> The project was redesigned. Version 1 kept the watchlist read-only and maintained a separate
+> playlist of next-unwatched episodes. Documents describing that design are marked, and are kept as a
+> record rather than rewritten: the functional spec, the implementation plan, and ADRs 001, 002, 003,
+> 005 and 008. **Do not read them as current behaviour.**
 
-| Pasta                              | O que contém                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
-| [`architecture/`](./architecture/) | Visão geral do sistema, ciclo de reconciliação, diagramas de topologia e de sequência              |
-| [`decisions/`](./decisions/)       | Architecture Decision Records (ADR-001 … ADR-008)                                                 |
-| [`plans/`](./plans/)               | Plano de implementação tarefa a tarefa, com ciclo TDD e critérios de aceitação                     |
-| [`project/`](./project/)           | Setup, contribuição, normas de código, runbook de operação                                        |
-| [`specs/`](./specs/)               | Spec funcional (cópia fiel, corrigida) e registo das correções aplicadas ao original               |
+## Map
 
-## Começar por aqui
+| Folder                             | Contents                                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| [`architecture/`](./architecture/) | How the pieces fit together, the iteration cycle, topology and sequence diagrams |
+| [`decisions/`](./decisions/)       | Architecture Decision Records (ADR-001 … ADR-010)                                |
+| [`project/`](./project/)           | Setup, contributing, coding standards, operations runbook                        |
+| [`plans/`](./plans/)               | Historical: the task-by-task v1 implementation plan                              |
+| [`specs/`](./specs/)               | Historical: the v1 functional spec and the corrections applied to it             |
 
-- Novo no repositório? → [`project/setup.md`](./project/setup.md) e depois [`project/contributing.md`](./project/contributing.md)
-- Perceber o sistema? → [`architecture/overview.md`](./architecture/overview.md)
-- Ver a topologia e os fluxos? → [`architecture/system-diagram.md`](./architecture/system-diagram.md)
-- Implementar? → [`plans/2026-07-25-plex-pendentes-implementation-plan.md`](./plans/2026-07-25-plex-pendentes-implementation-plan.md)
-- Escrever código? → [`project/coding-standards.md`](./project/coding-standards.md)
-- O container está estranho? → [`project/operations.md`](./project/operations.md)
-- Qual é o comportamento exigido? → [`specs/spec-plex-pendentes.md`](./specs/spec-plex-pendentes.md)
-- O que mudou na spec? → [`specs/correcoes-aplicadas.md`](./specs/correcoes-aplicadas.md)
-- Porque é que X foi decidido? → [`decisions/`](./decisions/)
+## Start here
+
+- New to the repository? → [`project/setup.md`](./project/setup.md), then
+  [`project/contributing.md`](./project/contributing.md)
+- Want to understand the system? → [`architecture/overview.md`](./architecture/overview.md)
+- Want the topology and the flows? → [`architecture/system-diagram.md`](./architecture/system-diagram.md)
+- Writing code? → [`project/coding-standards.md`](./project/coding-standards.md)
+- Is the container behaving oddly? → [`project/operations.md`](./project/operations.md)
+- Why was X decided? → [`decisions/`](./decisions/)
+
+## Decision index
+
+| ADR                                                             | Subject                             | Status                |
+| --------------------------------------------------------------- | ----------------------------------- | --------------------- |
+| [001](./decisions/adr-001-watchlist-somente-leitura.md)          | Watchlist as a read-only input      | Superseded by 010     |
+| [002](./decisions/adr-002-script-stateless.md)                   | Stateless script                    | Superseded by 010     |
+| [003](./decisions/adr-003-reconciliacao-in-loco.md)              | In-place playlist reconciliation    | Superseded by 010     |
+| [004](./decisions/adr-004-emparelhamento-por-guid.md)            | Matching by GUID                    | Accepted              |
+| [005](./decisions/adr-005-escolha-do-episodio.md)                | Choosing the episode                | Superseded by 010     |
+| [006](./decisions/adr-006-loop-no-entrypoint.md)                 | Loop in the entrypoint, not cron    | Accepted              |
+| [007](./decisions/adr-007-politica-de-erros.md)                  | Error policy                        | Accepted              |
+| [008](./decisions/adr-008-destino-playlist-vs-lists.md)          | Playlist as the output destination  | Superseded by 010     |
+| [009](./decisions/adr-009-watch-check.md)        | Watch check between passes          | Accepted              |
+| [010](./decisions/adr-010-watchlist-as-output.md)                 | The watchlist is the output         | Accepted              |

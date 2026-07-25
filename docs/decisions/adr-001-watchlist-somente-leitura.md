@@ -1,8 +1,14 @@
 # ADR-001: Watchlist do Plex como Entrada Somente-Leitura
 
-## Estado
+> [!IMPORTANT]
+> **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** The watchlist is no longer read-only: it is now the output. The ambiguity this ADR could not solve is settled by recording every removal in a state file.
+>
+> The text below is kept unchanged as the record of the v1 design. **It does not describe the
+> current code.**
 
-Aceite
+## Status
+
+Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
 ## Contexto
 

@@ -1,5 +1,14 @@
 # Spec — "Séries Pendentes" para Plex
 
+> [!WARNING]
+> **Historical document. Superseded and kept for the record.**
+>
+> This is the functional specification of **version 1**, which kept the watchlist read-only and maintained a separate playlist of next-unwatched episodes. That design was replaced: see [ADR-010](../decisions/adr-010-watchlist-as-output.md).
+>
+> It is deliberately left unchanged and untranslated: rewriting it would destroy the record of
+> how the project was originally designed. For how the code behaves today, read the
+> [README](../../README.md) and the accepted ADRs.
+
 > **Versão 1.1 — revista a 2026-07-25.** Correções aplicadas em [docs/specs/correcoes-aplicadas.md](./correcoes-aplicadas.md).
 > Os pontos onde houve alteração de substância face à v1.0 estão marcados com uma nota `> **Corrigido (…)**`.
 
