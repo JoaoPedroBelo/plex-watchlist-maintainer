@@ -80,8 +80,21 @@ docs(core): supersede ADR-001 now that the watchlist is written to
 
 ## Branches
 
-`feat/<slug>` or `fix/<slug>`, in English. Push to `main` publishes a new image: the release workflow
-builds and pushes `:latest` on every push to the default branch.
+`feat/<slug>` or `fix/<slug>`, in English. A push to `main` runs the checks and nothing else — it does
+**not** publish an image.
+
+## Releasing
+
+Publishing is driven by tags, not by `main`. To ship what is on `main`:
+
+1. Bump `VERSION` in `main.py` and `version` in `pyproject.toml` to the same value.
+2. Commit, then tag: `git tag v<version> && git push origin main --tags`.
+3. The `publish` job builds and pushes `:<version>`, `:<major>.<minor>`, `:latest` and `:sha-<short>`
+   to GHCR, but only after the tests and the image check pass.
+4. Write the release notes on GitHub against that tag.
+
+The deployed container follows `:latest`, so step 3 is what reaches production — on Watchtower's next
+pass, which is once a day. Nothing goes out because a commit landed on `main`.
 
 ## When to write a new ADR
 

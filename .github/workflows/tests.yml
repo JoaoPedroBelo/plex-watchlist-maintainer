@@ -69,9 +69,13 @@ jobs:
           echo "exit code: $code"
           test "$code" -eq 4
 
+  # Only tags publish. A push to main runs the checks and stops there, so what reaches
+  # production is a release someone decided to cut, not whatever landed on main last.
+  # Watchtower still follows :latest — the difference is that :latest now only moves when
+  # a v* tag is pushed.
   publish:
     needs: [test, image]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
@@ -93,8 +97,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/plex-watchlist-maintainer
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
             type=sha,format=short
 
       - name: Build and push
