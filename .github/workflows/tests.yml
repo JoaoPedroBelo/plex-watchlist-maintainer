@@ -1,0 +1,61 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
+      - name: Run tests
+        run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # The image is the only artefact users actually run. A build that fails because a
+      # module was left out of the COPY line has to be caught here, not by whoever tries
+      # to start the container.
+      - name: Build the image
+        run: docker build -t plex-watchlist-maintainer:ci .
+
+      # An invalid configuration must exit 4, not crash on a missing import. This is the
+      # cheapest end-to-end proof that everything main.py imports is inside the image.
+      - name: Exit code 4 on invalid configuration
+        run: |
+          set +e
+          docker run --rm plex-watchlist-maintainer:ci
+          code=$?
+          set -e
+          echo "exit code: $code"
+          test "$code" -eq 4

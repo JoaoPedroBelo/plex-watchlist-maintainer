@@ -1,317 +1,257 @@
-<p align="center">
-  <h1 align="center">Plex Pendentes</h1>
-  <p align="center">
-    Mantém no Plex uma playlist com <strong>o próximo episódio por ver de cada série que sigo</strong>.
-    <br />
-    Sem base de dados · Sem estado persistente · O único gesto é a Watchlist
-  </p>
-</p>
+# Plex Watchlist Maintainer
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12" />
-  <img src="https://img.shields.io/badge/python--plexapi-4.18.2-E5A00D?style=for-the-badge&logo=plex&logoColor=black" alt="python-plexapi 4.18.2" />
-  <img src="https://img.shields.io/badge/Docker-compose-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose" />
-  <img src="https://img.shields.io/badge/Estado-implementado%20%C2%B7%20sem%20valida%C3%A7%C3%A3o%20real-orange?style=for-the-badge" alt="Estado" />
-  <img src="https://img.shields.io/badge/Uso-pessoal-lightgrey?style=for-the-badge" alt="Uso pessoal" />
-</p>
+[![Built with Claude Code](https://img.shields.io/badge/Built%20with-Claude%20Code-6B4FBB?style=for-the-badge&logo=claude&logoColor=white)](https://claude.ai/code)
+[![Tests](https://img.shields.io/github/actions/workflow/status/JoaoPedroBelo/plex-watchlist-maintainer/tests.yml?style=for-the-badge&label=Tests)](https://github.com/JoaoPedroBelo/plex-watchlist-maintainer/actions/workflows/tests.yml)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![python-plexapi](https://img.shields.io/badge/python--plexapi-4.18.2-E5A00D?style=for-the-badge&logo=plex&logoColor=black)](https://github.com/pkkid/python-plexapi)
+[![Docker](https://img.shields.io/badge/Docker-compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+[![License](https://img.shields.io/github/license/JoaoPedroBelo/plex-watchlist-maintainer?style=for-the-badge)](LICENSE)
+[![Maintainer](https://img.shields.io/badge/Maintainer-%40JoaoPedroBelo-blue?style=for-the-badge)](https://github.com/JoaoPedroBelo)
 
 ---
 
-Este projeto resolve um problema muito concreto: acompanhar séries num servidor Plex **de outra pessoa**, sem
-poder mexer nas settings desse servidor. O `Continue Watching` nativo esquece séries antigas; a Watchlist
-não distingue "tenho episódios por ver" de "quero ver isto um dia". O script cruza as duas coisas e escreve
-o resultado numa playlist normal, que aparece na app como qualquer outra.
+Keeps your Plex watchlist showing **only the shows that still have something left to watch**. A show you have
+caught up on drops off by itself; the moment a new episode lands on the server, it comes back.
 
-Destinatário: uma pessoa, o dono desta conta Plex. Não é um produto, não tem interface web, não tem
-multi-utilizador.
+The watchlist stops being a wish list you have to curate by hand and becomes an accurate answer to "what can I
+actually watch right now".
 
----
+## ✨ Features
 
-## O problema
+- **📋 Self-maintaining watchlist**: shows with nothing left to watch are removed, shows that gain an episode are put back
+- **🙅 Respects your choices**: a show *you* removed by hand never comes back on its own
+- **🔍 Exact GUID matching**: watchlist entries are matched to library shows by Plex GUID, never by title
+- **🧪 Dry run mode**: `DRY_RUN=true` logs every add and remove it would make and writes nothing
+- **🛑 Safety brake**: a bad read cannot empty your watchlist — `MAX_REMOVALS_PER_RUN` aborts the iteration instead
+- **🔒 Token never logged**: `X-Plex-Token` is masked in every log line, including exception text
+- **📊 One greppable summary line** per iteration, timestamped in UTC
+- **🐳 Single container**: no database, no web UI, no cron, non-root, healthchecked
 
-O `Continue Watching` do Plex só considera episódios vistos dentro de uma janela de tempo — **16 semanas por
-omissão** (`Weeks to consider for On Deck and Continue Watching`). Uma série que se deixou a meio há cinco
-meses desaparece de lá, mesmo tendo episódios por ver. Há também um limite máximo de séries mostradas.
+## 🎯 The problem
 
-Essas duas settings vivem em `Settings > Server > Library` e só o **admin do servidor** as pode mudar. Neste
-cenário o utilizador não é admin.
+Plex's own `Continue Watching` only considers episodes watched inside a time window — **16 weeks by default**
+— and caps how many shows it displays. A show you left halfway five months ago vanishes from it even though it
+still has unwatched episodes. Both settings live in `Settings > Server > Library` and **only the server admin**
+can change them, which is no help if you are watching on someone else's server.
 
-> **Antes de instalar isto:** pedir ao admin os ajustes do **Anexo B** da spec — subir a janela de 16 para 104
-> semanas, subir o máximo de séries no Continue Watching acima do número de séries seguidas, e confirmar que a
-> opção de incluir estreias de temporada está ligada. **Se isso resolver, não construir isto.** Um script a
-> correr num container é mais peças a falhar do que uma checkbox no servidor. A contrapartida do lado do admin
-> é um Continue Watching mais lento a carregar.
+The watchlist has the opposite problem: it never forgets, so it fills up with shows you have already finished
+and shows you might watch one day, mixed together with no way to tell them apart.
 
----
+This script makes the watchlist mean one thing: **there is something here to watch**.
 
-## Como funciona
+> **Before installing this:** ask the admin to raise the `Weeks to consider for On Deck and Continue Watching`
+> setting and the maximum number of shows. **If that solves your problem, do not run this.** A container in a
+> loop is more moving parts than a checkbox on the server.
+
+## ⚙️ How it works
 
 ```
-Watchlist do Plex  ──(leitura)──>  script  ──(escrita)──>  Playlist "Pendentes (auto)"
-   [ENTRADA]                                                   [SAÍDA]
+Plex Watchlist  <──(read + write)──>  script  <──(read)──  Plex library
+   [INPUT & OUTPUT]                                          [WATCH STATE]
+                                         │
+                                         └── state.json  [what the script removed]
 ```
 
-**Regra absoluta: a Watchlist é somente-leitura. O script NUNCA escreve nela.** Se escrevesse, seria
-impossível distinguir "o utilizador removeu porque desistiu" de "o script removeu porque não há nada
-pendente" — e essa ambiguidade não tem solução fiável. Separando entrada e saída, o problema desaparece por
-construção. Ver [ADR-001](./docs/decisions/adr-001-watchlist-somente-leitura.md).
+Three rules drive everything:
 
-Comportamento visível:
+1. A show with nothing left to watch comes **out** of the watchlist.
+2. A show that gains something to watch goes **back in**.
+3. A show **you** removed by hand is forgotten, and never returns until you add it again.
 
-| Ação do utilizador                       | Efeito                                |
-| ---------------------------------------- | ------------------------------------- |
-| Adiciona série à Watchlist do Plex       | Passa a seguir                        |
-| Remove série da Watchlist                | Deixa de seguir, definitivamente      |
-| Vê o último episódio disponível          | Série sai da lista de pendentes       |
-| Entra episódio novo no servidor          | Série volta à lista de pendentes      |
+| Your action                                | Effect                                      |
+| ------------------------------------------ | ------------------------------------------- |
+| Add a show to the watchlist                | The script starts tracking it               |
+| Remove a show from the watchlist yourself  | Dropped for good — it will not come back    |
+| Watch the last available episode           | The show leaves the watchlist               |
+| A new episode arrives on the server        | The show returns to the watchlist           |
 
-O utilizador nunca edita ficheiros de configuração para gerir séries. O único gesto é a Watchlist.
+Rule 3 is why there is a state file. To put a show back, the script has to keep looking at shows that are no
+longer in the watchlist — so the watchlist alone cannot be the record of what to track. The state file is also
+the only thing that distinguishes "the script removed it because it was finished" from "the user pressed
+Remove". **It is not a cache. Lose it and the shows the script removed stop coming back.**
 
-O script corre em loop dentro de um container: lê a Watchlist, emparelha cada série com o item da biblioteca
-local por GUID, escolhe um episódio por série, e reconcilia a playlist **in loco** (`addItems` / `removeItems`
-sobre a playlist existente, nunca apagar e recriar). Depois dorme `INTERVAL_MINUTES` e repete. Detalhe em
-[`docs/architecture/overview.md`](./docs/architecture/overview.md).
+Each iteration reads the watchlist, matches every tracked show to the library by GUID, asks the server whether
+anything is unwatched, converges the watchlist, then waits `INTERVAL_MINUTES` and repeats.
 
----
+That wait is not idle. A full pass is expensive — every tracked show costs a GUID lookup, so a 177-show state
+is 289 requests and about 41 seconds — which is why it cannot simply run every minute. So during the wait the
+script asks one cheap question every `POLL_MINUTES`: *has this account watched anything since the last pass?*
+That is a single request capped at one result, measured at 76-95 ms. When the answer is yes, the pass runs
+immediately. The show you just finished leaves the watchlist in about a minute instead of up to
+`INTERVAL_MINUTES`, and the expensive pass still only runs when there is a reason for it.
 
-## Requisitos
+## 📋 Requirements
 
-| Requisito                                | Detalhe                                                                                                                   |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Conta Plex com Watchlist                 | A Watchlist vive no serviço *Discover* da Plex, ao nível da conta                                                          |
-| Token de **conta** Plex                  | Não um token de servidor. Ver "Instalação" e o Anexo A da [spec](./docs/specs/spec-plex-pendentes.md)                      |
-| Biblioteca de séries com `Plex TV Series` | Pedir ao admin para confirmar o agente de metadados. Com agentes antigos ou de terceiros a Watchlist não traz conteúdo do servidor |
-| Docker + Docker Compose                  | O script corre em `python:3.12-slim`, com utilizador não-root                                                              |
-| Acesso de escrita a playlists            | Confirmar com a verificação de 2 minutos abaixo                                                                           |
+| Requirement                             | Detail                                                                                                     |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| A Plex account with a watchlist         | The watchlist lives in Plex's *Discover* service, at account level                                          |
+| A Plex **account** token                | Not a server token. See [setup](docs/project/setup.md)                                                      |
+| A show library using `Plex TV Series`   | With legacy or third-party metadata agents the GUIDs will not match and nothing gets tracked                |
+| Docker + Docker Compose                 | Runs on `python:3.12-slim` as a non-root user                                                               |
+| `Sync Watch State and Ratings` enabled  | This script decides what to remove based on watch state. If watch state does not sync, its decisions are wrong |
 
-`Sync Watch State and Ratings` é indiferente — deixar ligado. O script nunca escreve na Watchlist, por isso
-não há corrupção possível em nenhuma das configurações. **Cautela:** marcar uma série como vista
-**manualmente** (ao nível da série) remove-a da Watchlist; ver normalmente, não.
+> ⚠️ **Careful:** marking a show as watched **manually at show level** removes it from the watchlist as a side
+> effect of Plex's own behaviour, not this script's. Watching normally does not.
 
-### A verificação de 2 minutos (fazer antes de escrever código)
-
-1. Na app do Plex, no servidor partilhado, criar **à mão** uma playlist com um episódio qualquer.
-2. Fechar e reabrir a app. Confirmar que a playlist continua lá.
-
-As playlists no Plex são **por utilizador** (ao contrário das collections, que são por servidor), por isso o
-modelo de permissões está a favor. Mas são *guardadas* no servidor do admin, e é por isso que vale confirmar
-que o caminho de escrita funciona antes de construir por cima dele. Se a playlist não persistir, este projeto
-não tem destino de escrita e não vale a pena continuar.
-
----
-
-## Instalação
+## 🚀 Quick Start
 
 ```bash
-# 1. Clonar
-git clone <repo-url> "plex watchlist maintainer"
-cd "plex watchlist maintainer"
+git clone https://github.com/JoaoPedroBelo/plex-watchlist-maintainer.git
+cd plex-watchlist-maintainer
 
-# 2. Configurar
 cp .env.example .env
-$EDITOR .env          # preencher PLEX_TOKEN e PLEX_SERVER_NAME
-
-# 3. Primeira execução em modo seco (não escreve nada)
-DRY_RUN=true docker compose up
-
-# 4. Quando o diagnóstico de arranque estiver bom, correr a sério
-docker compose up -d
-
-# 5. Acompanhar
-docker compose logs -f
-docker compose logs | grep "^.*resumo:"
+# edit .env: PLEX_TOKEN and PLEX_SERVER_NAME are the only required values
 ```
 
-### Obter o token de conta
-
-O token de conta é o que dá acesso ao `plex.tv` e portanto à Watchlist. O procedimento está no **Anexo A** da
-[spec](./docs/specs/spec-plex-pendentes.md), com a ressalva importante de que abrir um episódio de um servidor
-e ler o XML devolve tipicamente o token de acesso **daquele servidor**, não o token de conta — que é o
-errado para este script. O passo a passo correto está em
-[`docs/project/setup.md`](./docs/project/setup.md#obter-o-token-de-conta).
-
-O token é equivalente a uma password: vive no `.env`, que está no `.gitignore`, e **nunca** é registado nos
-logs (o script aplica um filtro que substitui `X-Plex-Token=<valor>` por `X-Plex-Token=***` em tudo o que
-escreve, incluindo mensagens de exceção). No arranque o script regista apenas `token: presente (N caracteres)`.
-
----
-
-## Configuração
-
-Todas as variáveis são lidas do ambiente. Ficheiro de exemplo comentado em [`.env.example`](./.env.example).
-
-| Variável             | Obrigatória | Default            | Descrição                                                                                                                    |
-| -------------------- | ----------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `PLEX_TOKEN`         | sim         | —                  | Token de **conta** Plex (não token de servidor)                                                                              |
-| `PLEX_SERVER_NAME`   | sim         | —                  | Nome do servidor Plex. Usado para resolver o access token por servidor (`account.resource(nome)`)                             |
-| `PLEX_BASEURL`       | não         | —                  | **Override** do URL de ligação (ex. `http://192.168.1.10:32400`). Evita a ligação via relay. **Não dispensa** `PLEX_SERVER_NAME` |
-| `PLAYLIST_NAME`      | não         | `Pendentes (auto)` | Nome da playlist de saída. O default é pouco colidível de propósito                                                          |
-| `TV_LIBRARY`         | não         | autodetetar        | **Lista separada por vírgulas** de bibliotecas de séries, ex. `TV Shows,Anime`. Se omitido, autodeteta todas as secções de tipo `show` |
-| `INTERVAL_MINUTES`   | não         | `360`              | Intervalo entre iterações, em minutos. Inteiro ≥ 1 (recomendado ≥ 5)                                                          |
-| `INCLUDE_SPECIALS`   | não         | `false`            | Incluir a temporada 0 (especiais)                                                                                            |
-| `ORDER`              | não         | `airdate`          | Ordem **apenas na criação** da playlist. `airdate` = data de estreia do episódio; `title` = título da série                    |
-| `NOTIFY_WEBHOOK_URL` | não         | —                  | POST JSON em erro de autenticação ou de configuração. Compatível com Home Assistant                                          |
-| `DRY_RUN`            | não         | `false`            | Calcula tudo e regista o que faria, **não escreve**                                                                         |
-| `LOG_LEVEL`          | não         | `INFO`             | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` \| `CRITICAL`                                                                      |
-
-Regras de parsing, validadas no arranque:
-
-- **Booleanos** (`INCLUDE_SPECIALS`, `DRY_RUN`) aceitam `true` / `1` / `yes` / `on` e `false` / `0` / `no` / `off`,
-  sem sensibilidade a maiúsculas. Qualquer outro valor é **erro de configuração** (código de saída 4).
-- **`INTERVAL_MINUTES`** tem de ser inteiro ≥ 1. Não numérico, zero ou negativo é erro de configuração.
-- **`ORDER`** tem de pertencer a `{airdate, title}`. **`LOG_LEVEL`** tem de ser um nível do `logging`.
-- **`TV_LIBRARY`**: nomes comparados sem sensibilidade a maiúsculas e com `trim`. Um nome que não exista no
-  servidor é erro de configuração — é um typo do utilizador e tem de ser visível, não silenciosamente ignorado.
-- Os valores efetivamente em uso são registados no arranque, para não haver dúvidas sobre o que o container leu.
-
-`ORDER` só se aplica no momento da criação. A reconciliação in loco não controla a ordem final dos itens — é
-cosmético e não vale o custo de recriar a playlist (o que quebraria o pin da barra lateral). Reordenar com
-`moveItem` está **fora de âmbito**: só se poderia fazer condicionalmente, senão cada iteração escreveria mesmo
-sem alterações, e isso quebra a invariante "sem alterações → zero escritas".
-
----
-
-## Operação
-
-Runbook completo em [`docs/project/operations.md`](./docs/project/operations.md). O essencial:
-
-### A linha de resumo
-
-Uma por iteração, **sempre**, mesmo quando nada muda — um container silencioso é indistinguível de um
-container morto. Formato fixo e greppável, para dar para acompanhar meses de histórico:
-
-```
-resumo: watchlist=31 emparelhadas=28 pendentes=6 playlist=6 +1 -2 duracao=4.2s
-```
-
-Quando nada muda, o script escreve também a linha `sem alterações` e não faz nenhuma escrita.
-
-Iterações que não concluíram têm a sua própria linha canónica, com o mesmo prefixo `resumo:` para o `grep`
-continuar a funcionar:
-
-```
-resumo: estado=falha motivo=servidor-inacessivel tentativas=3 duracao=95.1s
-resumo: estado=espera-auth restante=6h
-```
-
-Timestamps em **UTC**, com sufixo `Z` — não a hora local do container:
-
-```
-2026-07-24T14:03:11Z INFO  [pendentes] resumo: watchlist=31 ...
-```
-
-Comandos úteis:
+**Always do a dry run first.** This script writes to your watchlist, and a dry run costs you nothing:
 
 ```bash
-docker compose logs -f                              # acompanhar em tempo real
-docker compose logs | grep "resumo:"                # histórico de iterações
-docker compose logs | grep -E "WARNING|ERROR"       # só o que precisa de atenção
-docker compose ps                                   # estado do healthcheck
+DRY_RUN=true LOG_LEVEL=DEBUG docker compose up
 ```
 
-### Healthcheck
+Read the output. Every line prefixed `[dry-run] -` is a show it would remove and every `[dry-run] +` is one it
+would add back. When you are happy with it:
 
-O script escreve o timestamp da última iteração **concluída com sucesso** em `/tmp/last_success`. O
-healthcheck é um script Python dentro da imagem que lê `INTERVAL_MINUTES` em runtime e falha se esse ficheiro
-tiver mais de `3 × INTERVAL_MINUTES`. Assim `docker compose ps` mostra `unhealthy` em vez de um `up`
-enganador.
+```bash
+docker compose up -d
+docker compose logs -f
+```
 
-Notas: uma iteração em `DRY_RUN` conta como sucesso; uma iteração falhada e a espera de autenticação **não**
-escrevem o ficheiro. O ficheiro não existe antes da primeira iteração, por isso o compose define um
-`start_period` — ficheiro ausente durante esse período não é `unhealthy`. Este ficheiro é efémero e **não é
-estado**: se desaparecer, o script funciona igual.
+> **There is no automatic backup of your watchlist.** If you want a way back, export it yourself before the
+> first real run. `DRY_RUN` and `MAX_REMOVALS_PER_RUN` are the safety net.
 
-### Quando o token expira
+## 🔧 Configuration
 
-Os tokens do Plex não expiram por calendário, mas há relatos de invalidação periódica. É a única manutenção
-prevista:
+Everything is set through environment variables, read from `.env` by Compose. Every value is validated at
+startup; anything invalid logs an ERROR and exits with code 4 rather than guessing.
 
-1. O script deteta 401/403, escreve `ERROR`, **notifica uma única vez** e entra em espera de 6 horas — sem
-   tocar na playlist e sem terminar o processo. Durante a espera emite um sinal de vida por intervalo.
-2. Regenerar o token (ver [`docs/project/setup.md`](./docs/project/setup.md)).
-3. Atualizar o `.env` e `docker compose up -d --force-recreate`.
+| Variable               | Required | Default            | Meaning                                                                                     |
+| ---------------------- | -------- | ------------------ | ------------------------------------------------------------------------------------------- |
+| `PLEX_TOKEN`           | **yes**  | —                  | Plex **account** token. Treat as a password — never logged                                  |
+| `PLEX_SERVER_NAME`     | **yes**  | —                  | Server name exactly as it appears in the app. Required even with `PLEX_BASEURL`              |
+| `PLEX_BASEURL`         | no       | —                  | Connection URL override, e.g. `http://192.168.1.10:32400`. Avoids the Plex relay            |
+| `TV_LIBRARY`           | no       | autodetect         | Comma-separated show libraries. Empty means every library of type `show`                     |
+| `INTERVAL_MINUTES`     | no       | `360`              | Minutes between full passes. Integer >= 1; never go below 5                                  |
+| `POLL_MINUTES`         | no       | `1`                | Minutes between watch checks — how fast a finished show leaves the watchlist                 |
+| `INCLUDE_SPECIALS`     | no       | `false`            | Whether season 0 counts as something left to watch                                           |
+| `STATE_PATH`           | no       | `/data/state.json` | Where the tracking state lives. Must be on a volume                                          |
+| `MAX_REMOVALS_PER_RUN` | no       | `25`               | Safety brake. Above this many removals in one pass, the iteration aborts. `0` disables it     |
+| `NOTIFY_WEBHOOK_URL`   | no       | —                  | POST target for authentication and configuration errors only                                  |
+| `DRY_RUN`              | no       | `false`            | Work everything out, log it, write nothing                                                    |
+| `LOG_LEVEL`            | no       | `INFO`             | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`                                          |
 
-A espera de 6 horas após 401 é uma **constante própria do código**, independente de `INTERVAL_MINUTES` — a
-coincidência com o default de 360 minutos é só isso, uma coincidência.
+Booleans accept `true/1/yes/on` and `false/0/no/off`, case-insensitively. Anything else is a configuration
+error — `DRY_RUN=nope` will not be silently read as `true`.
 
----
+## 📊 Observability
 
-## Avisos conhecidos
+One greppable line per iteration:
 
-Nenhum destes é um bug. São consequências aceites do desenho, e é melhor lê-las antes de instalar.
+```
+2026-07-25T14:48:31Z INFO  [watchlist] summary: watchlist=31 matched=28 pending=26 tracked=34 +1 -2 dropped=0 duration=4.2s
+```
 
-- **A playlist vive no servidor do admin.** As playlists são por utilizador, mas guardadas no servidor. Se
-  perderes acesso ao servidor partilhado, a playlist vai com ele. É o argumento a favor das *lists* de conta
-  como destino futuro — ver [ADR-008](./docs/decisions/adr-008-destino-playlist-vs-lists.md).
-- **A playlist é apagada quando não há nada pendente, e isso quebra um pin.** O Plex não permite criar
-  playlists vazias, por isso zero pendentes significa apagar. Se a playlist estiver fixada na barra lateral ou
-  no ecrã inicial, esse pin deixa de funcionar. Fora deste caso o pin sobrevive a todas as alterações de
-  conteúdo, porque a reconciliação é in loco. Para reduzir o risco, o script exige **duas iterações
-  consecutivas** com conjunto desejado vazio antes de apagar, e regista na primeira
-  `playlist vazia confirmada na próxima iteração`.
-- **Marcar uma série como vista manualmente remove-a da Watchlist.** É comportamento do Plex, não do script.
-  Ver episódios normalmente não tem esse efeito. Se acontecer, basta voltar a adicionar à Watchlist.
-- **Uma playlist pré-existente com o mesmo nome é apropriada pelo script.** Os itens que estiverem lá que não
-  correspondam a episódios pendentes são removidos. É por isso que o default é `Pendentes (auto)` e não
-  `Pendentes`. Antes de se apropriar de uma playlist com conteúdo alheio (itens que não são episódios, por
-  exemplo) o script escreve um `WARNING`.
-- **Playlists smart e playlists homónimas não são tocadas.** Se a playlist com esse nome for smart, ou se
-  existirem duas com o mesmo título, o script escreve `ERROR`, notifica como erro de configuração e não mexe
-  em nenhuma. Resolver à mão na app.
-- **A leitura da Watchlist passa pelo serviço *Discover*, que não é documentado publicamente.** É o único
-  ponto frágil. A mitigação é que é só leitura e a falha está tratada: se a Plex mudar o endpoint, o script
-  para de atualizar e avisa — não corrompe nada.
-- **A reconciliação não é atómica.** Matar o container a meio de uma sequência de escritas pode deixar a
-  playlist num estado intermédio. A convergência é garantida pela iteração seguinte, que recalcula tudo do
-  zero. É isto que o desenho *stateless* compra.
+```bash
+docker compose logs | grep "summary:"          # iteration history
+docker compose ps                              # healthcheck state
+```
 
----
+A failed iteration keeps the same prefix with a stable reason slug, so one grep still follows months of
+history:
 
-## Documentação
+```
+summary: state=failed reason=server-unreachable attempts=3 duration=95.1s
+```
 
-| Categoria                                       | Descrição                                                                |
-| ----------------------------------------------- | ------------------------------------------------------------------------ |
-| [Arquitetura](./docs/architecture/)             | Visão geral, ciclo de reconciliação, diagramas de topologia e sequência   |
-| [Decisões](./docs/decisions/)                   | ADRs — porque é que cada escolha foi feita e o que se rejeitou           |
-| [Plano de implementação](./docs/plans/)         | Tarefas com ciclo TDD, uma por critério de aceitação                     |
-| [Projeto](./docs/project/)                      | Setup, contribuição, normas de código, runbook de operação               |
-| [Spec](./docs/specs/)                           | Spec funcional corrigida e registo das correções aplicadas               |
+| Reason slug            | Meaning                                                       |
+| ---------------------- | ------------------------------------------------------------- |
+| `server-unreachable`   | The server did not answer after 3 attempts                     |
+| `watchlist-unreachable`| The watchlist read failed                                      |
+| `partial-iteration`    | At least one show could not be evaluated — nothing was written  |
+| `removal-brake`        | The plan exceeded `MAX_REMOVALS_PER_RUN` — nothing was written  |
+| `unexpected-exception` | A bug. Logged with a traceback; the loop survives              |
 
-Índice mestre em [`docs/README.md`](./docs/README.md).
+`LOG_LEVEL=DEBUG` answers "why did this show get removed" in one line per show: title, GUID, how it was
+matched, `ratingKey`, episode counts, and the verdict.
 
----
+## 🛡️ Safety properties
 
-## Estado
+The whole design assumes reads can fail and that a bad read must never cost you data:
 
-**O código está implementado e a bateria de testes passa.** Os comandos de instalação acima funcionam.
+- **A read failure never writes.** If any show cannot be evaluated, the entire plan is abandoned and the
+  watchlist is left exactly as it was.
+- **An unjudgeable show is never removed.** A show that is not on the server has no verdict, and no verdict
+  means no write.
+- **The brake catches the catastrophic case.** A plan that would remove every show in the watchlist is refused
+  outright, regardless of `MAX_REMOVALS_PER_RUN`.
+- **No changes means no writes.** If the watchlist already matches the desired state, nothing is called.
+- **The loop only exits on configuration errors** (code 4). Everything else is logged and retried.
+- **Authentication failures back off for 6 hours** and notify once, rather than hammering the API.
+- **The token is never logged**, not even truncated, and the `plexapi` logger never rises above `WARNING`
+  because its DEBUG output contains the token in clear text.
 
-O que existe:
+## 📖 Documentation
 
-- `main.py` — o script completo: loop com sinais tratados, `flock`, política de erros por classe,
-  reconciliação in loco com eliminação condicionada, filtro de mascaramento do token
-- `healthcheck.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` com o `plexapi` fixado
-- `tests/` — 11 ficheiros, 186 testes, corridos com `pytest` a partir da raiz
-- Spec funcional com as correções aplicadas e registadas — [`docs/specs/`](./docs/specs/)
-- Arquitetura e diagramas — [`docs/architecture/`](./docs/architecture/)
-- Oito ADRs a fixar as decisões de desenho — [`docs/decisions/`](./docs/decisions/)
-- Plano de implementação tarefa a tarefa —
-  [`docs/plans/2026-07-25-plex-pendentes-implementation-plan.md`](./docs/plans/2026-07-25-plex-pendentes-implementation-plan.md)
-- Configuração de desenvolvimento em [`.claude/`](./.claude/) e normas em [`docs/project/`](./docs/project/)
+| Document                                                | Contents                                              |
+| ------------------------------------------------------- | ----------------------------------------------------- |
+| [Setup](docs/project/setup.md)                           | Getting an account token, first run, verification      |
+| [Operations](docs/project/operations.md)                 | Day-to-day running, diagnosis, common failures         |
+| [Architecture](docs/architecture/overview.md)            | How the pieces fit together                            |
+| [Decisions](docs/decisions/)                             | ADRs — why the design is what it is                    |
+| [Contributing](docs/project/contributing.md)             | Conventions, tests, review expectations                |
+| [Coding standards](docs/project/coding-standards.md)     | Style rules the code is held to                        |
 
-O que falta, e é honesto dizê-lo: **nada disto foi ainda corrido contra um servidor Plex real.** Os testes
-são todos com duplos, por desenho — a spec (Anexo C) lista as afirmações sobre o comportamento do servidor
-que continuam por verificar, e os critérios de aceitação de §9 que exigem estado real na app
-(1b, 2 a 8, 10, 12 a 22) só se fecham com uma execução real. O caminho recomendado é o da secção
-"Instalação": primeiro `DRY_RUN=true`, ler o diagnóstico de arranque, e só depois escrever.
+## 🛠️ Development
 
-O plano de implementação foi escrito antes do código e, dentro das tarefas, propõe nomes de teste que
-não são os que ficaram no repositório. A excepção é a tabela final "Validação contra os critérios de
-aceitação", cujos nomes foram reconciliados com `tests/` e verificados um a um: é por ela que se
-responde a "este critério está coberto, e por que teste?". Em caso de divergência, a **spec** manda,
-depois o código, e o plano é histórico.
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 
----
+.venv/bin/python -m pytest -q          # test suite
+.venv/bin/python -m ruff check .        # lint
+.venv/bin/python -m ruff format .       # format
+```
 
-## Licença
+The decision logic is pure and lives in `sync.py`, with no network access, so it is tested against plain data
+structures. Everything that touches Plex lives in `main.py` below a marked line and is tested with fakes.
 
-Uso pessoal. Sem licença de distribuição, sem garantia, sem suporte.
+## 🏗️ Technical details
+
+- **Language**: Python 3.12, standard library plus `python-plexapi` 4.18.2 (version pinned exactly)
+- **Layout**: `main.py` (I/O and orchestration), `sync.py` (pure decision logic), `healthcheck.py`
+- **State**: one JSON file, written atomically via a temporary file and rename
+- **Scheduling**: a loop in the entrypoint, not cron. `SIGTERM`/`SIGINT` handled, sleep sliced so
+  `docker stop` is honoured in seconds
+- **Concurrency**: an `flock` guard, so a manual run cannot fight the container
+- **Healthcheck**: a script inside the image comparing `/tmp/last_success` against `3 x INTERVAL_MINUTES`
+- **Retries**: 3 attempts with 5/15/45 s backoff on idempotent reads
+
+## 🤝 Contributing
+
+Contributions are welcome. Please read [contributing](docs/project/contributing.md) first — the domain
+invariants in [CLAUDE.md](CLAUDE.md) are not style preferences, and changing one needs an ADR before code.
+
+## 📝 License
+
+MIT — see [LICENSE](LICENSE).
+
+## 👤 Author
+
+**João Belo** ([@JoaoPedroBelo](https://github.com/JoaoPedroBelo))
+
+## ⚠️ Disclaimer
+
+This is an independent, open-source script. It is not affiliated with, endorsed by, or sponsored by Plex GmbH
+or Plex Inc.
+
+**It writes to your Plex watchlist.** Run it with `DRY_RUN=true` first and read the output. There is no undo
+and no automatic backup.
+
+## 🐛 Issues & Support
+
+- [GitHub Issues](https://github.com/JoaoPedroBelo/plex-watchlist-maintainer/issues)
+- Run with `LOG_LEVEL=DEBUG DRY_RUN=true` and include the output — it names every show and every verdict
+- Never paste a log containing a token. The script masks its own, but check anything you copy by hand
+
+## ⭐ Show Your Support
+
+If you find this useful, consider giving it a star on GitHub.

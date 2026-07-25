@@ -12,11 +12,11 @@ class TestRequiredValues:
     def test_missing_token_is_a_config_error(self):
         """Criterion 14: PLEX_TOKEN missing exits with code 4."""
         with pytest.raises(ConfigError, match="PLEX_TOKEN"):
-            load_config({"PLEX_SERVER_NAME": "Casa"})
+            load_config({"PLEX_SERVER_NAME": "Home Server"})
 
     def test_blank_token_is_a_config_error(self):
         with pytest.raises(ConfigError, match="PLEX_TOKEN"):
-            load_config({"PLEX_TOKEN": "   ", "PLEX_SERVER_NAME": "Casa"})
+            load_config({"PLEX_TOKEN": "   ", "PLEX_SERVER_NAME": "Home Server"})
 
     def test_missing_server_name_is_a_config_error(self):
         with pytest.raises(ConfigError, match="PLEX_SERVER_NAME"):
@@ -29,7 +29,7 @@ class TestRequiredValues:
             load_config({"PLEX_TOKEN": "t", "PLEX_BASEURL": "http://10.0.0.2:32400"})
 
     def test_server_name_alone_is_enough(self, base_env):
-        assert load_config(base_env).server_name == "Casa"
+        assert load_config(base_env).server_name == "Home Server"
         assert load_config(base_env).baseurl is None
 
     def test_strips_a_trailing_slash_from_the_baseurl(self, base_env):
@@ -42,13 +42,10 @@ class TestDefaults:
     def test_matches_the_documented_defaults(self, base_env):
         cfg = load_config(base_env)
 
-        # Not "Pendentes": a common Portuguese word the user probably already uses, and
-        # appropriating their playlist would eventually delete it.
-        assert cfg.playlist_name == "Pendentes (auto)"
         assert cfg.tv_libraries == ()
         assert cfg.interval_seconds == 360 * 60
         assert cfg.include_specials is False
-        assert cfg.order == "airdate"
+        assert cfg.max_removals_per_run == 25
         assert cfg.notify_webhook_url is None
         assert cfg.dry_run is False
         assert cfg.log_level == "INFO"
@@ -101,13 +98,22 @@ class TestIntervalAndOrder:
         with pytest.raises(ConfigError, match="INTERVAL_MINUTES"):
             load_config({**base_env, "INTERVAL_MINUTES": "0"})
 
-    @pytest.mark.parametrize("order", ["airdate", "title", "TITLE"])
-    def test_accepts_the_documented_orders(self, base_env, order):
-        assert load_config({**base_env, "ORDER": order}).order == order.lower()
+    def test_the_removal_brake_defaults_to_a_sane_cap(self, base_env):
+        assert load_config(base_env).max_removals_per_run == 25
 
-    def test_rejects_an_unknown_order(self, base_env):
-        with pytest.raises(ConfigError, match="ORDER"):
-            load_config({**base_env, "ORDER": "random"})
+    def test_the_removal_brake_can_be_disabled_with_zero(self, base_env):
+        assert load_config({**base_env, "MAX_REMOVALS_PER_RUN": "0"}).max_removals_per_run == 0
+
+    def test_a_negative_removal_brake_is_a_config_error(self, base_env):
+        with pytest.raises(ConfigError, match="MAX_REMOVALS_PER_RUN"):
+            load_config({**base_env, "MAX_REMOVALS_PER_RUN": "-1"})
+
+    def test_the_state_path_defaults_to_a_volume(self):
+        """It has to survive container rebuilds: losing it makes every script-removed
+        show look user-removed, so those shows stop coming back."""
+        cfg = load_config({"PLEX_TOKEN": "t", "PLEX_SERVER_NAME": "Home Server"})
+
+        assert cfg.state_path == "/data/state.json"
 
     def test_rejects_an_unknown_log_level(self, base_env):
         with pytest.raises(ConfigError, match="LOG_LEVEL"):

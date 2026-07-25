@@ -47,7 +47,7 @@
 
 **Nota sobre testes (fronteiras de I/O):** não há servidor Plex no CI, portanto nenhum teste faz rede. Os adaptadores são testados com duplos de teste que replicam **apenas** as assinaturas confirmadas do `plexapi` (`show.onDeck()`, `show.watched()`, `show.unwatched()`, `plex.library.search(guid=..., libtype=...)`, `playlist.items()/addItems()/removeItems()/delete()/reload()`, `plex.playlists()`, `account.watchlist(libtype=...)`). Duas coisas só se validam contra o servidor real e estão marcadas como verificação manual na tabela final: a persistência do pin da playlist (critério 15) e o comportamento do servidor ao esvaziar uma playlist existente. Isto é um compromisso deliberado e documentado — **não inventar testes que finjam falar com o Plex.**
 
-**Directório de trabalho:** todos os comandos assumem a raiz do repositório `/Users/joaobelo/Git/Belo/plex watchlist maintainer`. **O caminho tem espaços**: usar sempre aspas (`cd "/Users/joaobelo/Git/Belo/plex watchlist maintainer"`). Ambiente virtual em `.venv`, criado no Passo 1 da Tarefa 1.
+**Directório de trabalho:** todos os comandos assumem a raiz do repositório. Se o caminho tiver espacos, usar sempre aspas. Ambiente virtual em `.venv`, criado no Passo 1 da Tarefa 1.
 
 **Convenções de comandos (aplicam-se a todas as tarefas):**
 
@@ -120,7 +120,7 @@ quote-style = "double"
 Executar:
 
 ```bash
-cd "/Users/joaobelo/Git/Belo/plex watchlist maintainer"
+cd <raiz-do-repositorio>
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt

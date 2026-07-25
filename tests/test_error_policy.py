@@ -71,20 +71,20 @@ class TestWithRetries:
         """Criterion 8: three attempts, WARNING with the attempt number, playlist intact."""
         action = Counter(requests.Timeout("timeout"), failures=99)
 
-        with caplog.at_level(logging.WARNING, logger="pendentes"), pytest.raises(TransientError):
-            with_retries(action, "ligacao ao servidor")
+        with caplog.at_level(logging.WARNING, logger="watchlist"), pytest.raises(TransientError):
+            with_retries(action, "connecting to the server")
 
         assert action.calls == len(RETRY_BACKOFF_SECONDS) == 3
-        assert "tentativa 1/3" in caplog.text
-        assert "tentativa 3/3" in caplog.text
+        assert "attempt 1/3" in caplog.text
+        assert "attempt 3/3" in caplog.text
 
     def test_carries_the_reason_slug_and_the_attempt_count(self):
         action = Counter(requests.Timeout("timeout"), failures=99)
 
         with pytest.raises(TransientError) as caught:
-            with_retries(action, "leitura da watchlist", reason="watchlist-inacessivel")
+            with_retries(action, "reading the watchlist", reason="watchlist-unreachable")
 
-        assert caught.value.reason == "watchlist-inacessivel"
+        assert caught.value.reason == "watchlist-unreachable"
         assert caught.value.attempts == 3
 
     def test_unauthorized_is_re_raised_immediately(self):
@@ -106,7 +106,7 @@ class TestWithRetries:
         assert action.calls == 1
 
     def test_not_found_propagates_untouched(self):
-        action = Counter(NotFound("nao existe"), failures=99)
+        action = Counter(NotFound("does not exist"), failures=99)
 
         with pytest.raises(NotFound):
             with_retries(action, "leitura")
@@ -115,19 +115,19 @@ class TestWithRetries:
 
 
 class TestSummaryLines:
-    def test_the_failure_line_keeps_the_resumo_prefix(self):
-        line = failure_line("servidor-inacessivel", 95.13, attempts=3)
+    def test_the_failure_line_keeps_the_summary_prefix(self):
+        line = failure_line("server-unreachable", 95.13, attempts=3)
 
-        assert line == "resumo: estado=falha motivo=servidor-inacessivel tentativas=3 duracao=95.1s"
+        assert line == "summary: state=failed reason=server-unreachable attempts=3 duration=95.1s"
 
     def test_the_failure_line_omits_the_attempts_when_there_are_none(self):
-        assert failure_line("iteracao-parcial", 4.0) == (
-            "resumo: estado=falha motivo=iteracao-parcial duracao=4.0s"
+        assert failure_line("partial-iteration", 4.0) == (
+            "summary: state=failed reason=partial-iteration duration=4.0s"
         )
 
     def test_the_auth_wait_line_is_the_sign_of_life(self):
-        assert auth_wait_line(6 * 60 * 60) == "resumo: estado=espera-auth restante=6h"
-        assert auth_wait_line(2 * 60 * 60) == "resumo: estado=espera-auth restante=2h"
+        assert auth_wait_line(6 * 60 * 60) == "summary: state=auth-wait remaining=6h"
+        assert auth_wait_line(2 * 60 * 60) == "summary: state=auth-wait remaining=2h"
 
 
 class Response:
@@ -138,11 +138,11 @@ class Response:
 class TestNotify:
     def test_does_nothing_without_a_webhook(self, base_env, monkeypatch):
         def explode(*args, **kwargs):
-            raise AssertionError("nao devia haver POST")
+            raise AssertionError("there should be no POST")
 
         monkeypatch.setattr(requests, "post", explode)
 
-        assert notify(load_config(base_env), "config", "mensagem") is False
+        assert notify(load_config(base_env), "config", "a message") is False
 
     def test_a_2xx_answer_confirms_the_notification(self, base_env, monkeypatch):
         sent = []
@@ -161,7 +161,7 @@ class TestNotify:
             "level": "error",
             "kind": "auth",
             "message": "Token invalido (401).",
-            "host": "plex-pendentes",
+            "host": "plex-watchlist-maintainer",
         }
         assert timeout == (5, 5)
 
@@ -177,7 +177,7 @@ class TestNotify:
         monkeypatch.setattr(requests, "post", fake_post)
         cfg = load_config({**base_env, "NOTIFY_WEBHOOK_URL": "http://ha.local/hook"})
 
-        assert notify(cfg, "config", "mensagem") is False
+        assert notify(cfg, "config", "a message") is False
         assert len(calls) == 2
 
     def test_a_network_failure_is_a_warning_and_never_fatal(self, base_env, monkeypatch, caplog):
@@ -187,7 +187,7 @@ class TestNotify:
         monkeypatch.setattr(requests, "post", fake_post)
         cfg = load_config({**base_env, "NOTIFY_WEBHOOK_URL": "http://ha.local/hook"})
 
-        with caplog.at_level(logging.WARNING, logger="pendentes"):
-            assert notify(cfg, "config", "mensagem") is False
+        with caplog.at_level(logging.WARNING, logger="watchlist"):
+            assert notify(cfg, "config", "a message") is False
 
-        assert "falha ao enviar a notificacao" in caplog.text
+        assert "failed to send the notification" in caplog.text

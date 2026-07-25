@@ -1,7 +1,7 @@
 [project]
-name = "plex-pendentes"
+name = "plex-watchlist-maintainer"
 version = "1.0.0"
-description = "Mantém uma playlist no Plex com o próximo episódio por ver de cada série da watchlist"
+description = "Keeps a Plex watchlist showing only the shows that still have something left to watch"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

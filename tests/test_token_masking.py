@@ -76,7 +76,7 @@ class TestBareTokenMasking:
         try:
             raise RuntimeError(f"401 em /library/all?X-Plex-Token={TOKEN}")
         except RuntimeError:
-            logging.getLogger(LOGGER_NAME).error("falhou", exc_info=True)
+            logging.getLogger(LOGGER_NAME).error("it failed", exc_info=True)
 
         out = captured.readouterr().out
 
@@ -91,11 +91,11 @@ class TestBareTokenMasking:
 
 class TestLogFormat:
     def test_uses_the_documented_format(self, captured):
-        emit("info", "mensagem de teste")
+        emit("info", "test message")
 
         out = captured.readouterr().out.strip()
 
-        assert out.endswith("INFO  [pendentes] mensagem de teste")
+        assert out.endswith("INFO  [watchlist] test message")
 
     def test_timestamps_are_utc_with_a_z_suffix(self, captured):
         emit("info", "x")

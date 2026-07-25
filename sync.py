@@ -1,0 +1,259 @@
+"""Deciding what to add to and remove from the Plex watchlist.
+
+The watchlist is the output of this program, not its input. Two rules drive everything:
+
+1. A show with nothing left to watch comes out of the watchlist.
+2. A show that gains something to watch goes back in.
+
+Rule 2 is why persistent state exists. To put a show back, the script has to keep
+looking at shows that are no longer in the watchlist, so the watchlist cannot be the
+only source of what to track.
+
+The state also settles the one thing the watchlist alone cannot express: the difference
+between "the user pressed Remove" and "the script took it out because it was finished".
+The script only ever removes finished shows, and records every removal. So a show that
+disappears from the watchlist *without* being in that record can only have been removed
+by hand — and it never comes back until the user adds it again.
+
+Everything here is pure: it takes plain data and returns a plan. Nothing in this module
+talks to Plex or touches the filesystem.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+#: In the watchlist because it still has something to watch.
+STATUS_IN_WATCHLIST = "in_watchlist"
+
+#: Taken out by the script because everything was watched. Eligible to come back.
+STATUS_SCRIPT_REMOVED = "removed_by_script"
+
+VALID_STATUSES = (STATUS_IN_WATCHLIST, STATUS_SCRIPT_REMOVED)
+
+#: The status names were Portuguese before the project was published. A state file written
+#: by an older build is still read, because discarding it would turn every script-removed
+#: show into "the user removed it" and those shows would stop coming back. The file is
+#: rewritten with the current names on the next successful save.
+LEGACY_STATUSES = {
+    "na_watchlist": STATUS_IN_WATCHLIST,
+    "removida_pelo_script": STATUS_SCRIPT_REMOVED,
+}
+
+STATE_VERSION = 1
+
+
+@dataclass(frozen=True)
+class ShowState:
+    """What the script remembers about one show. Keyed by the Discover GUID, which is
+    stable across libraries and servers — unlike the ratingKey."""
+
+    title: str
+    status: str
+    since: str = ""
+
+    def to_json(self) -> dict:
+        return {"title": self.title, "status": self.status, "since": self.since}
+
+
+@dataclass(frozen=True)
+class SyncPlan:
+    """What the next iteration should do. Guids only, so it stays comparable in tests."""
+
+    to_remove: tuple[str, ...] = ()
+    to_readd: tuple[str, ...] = ()
+    abandoned: tuple[str, ...] = ()
+    kept: tuple[str, ...] = ()
+    unjudged: tuple[str, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.to_remove or self.to_readd or self.abandoned)
+
+    @property
+    def write_count(self) -> int:
+        return len(self.to_remove) + len(self.to_readd)
+
+
+class StateError(Exception):
+    """The state file exists but cannot be understood. Never silently discarded: losing
+    the state makes every script-removed show look user-removed, so those shows would
+    stop coming back."""
+
+
+# ---------------------------------------------------------------------------
+# State persistence
+# ---------------------------------------------------------------------------
+
+
+def load_state(path: str | Path) -> dict[str, ShowState]:
+    """Read the state file. A missing file is an empty state — the first run.
+
+    A corrupt file raises instead of starting empty: an empty state silently turns every
+    previously script-removed show into "the user removed it", which would quietly stop
+    them ever returning.
+    """
+    file = Path(path)
+    if not file.exists():
+        return {}
+
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise StateError(f"{file} is corrupt: {exc}") from exc
+
+    if not isinstance(raw, dict) or "series" not in raw:
+        raise StateError(f"{file} is not in the expected format ('series' is missing)")
+
+    state: dict[str, ShowState] = {}
+    for guid, entry in (raw.get("series") or {}).items():
+        if not isinstance(entry, dict):
+            raise StateError(f"{file}: invalid entry for {guid!r}")
+        status = LEGACY_STATUSES.get(entry.get("status"), entry.get("status"))
+        if status not in VALID_STATUSES:
+            raise StateError(f"{file}: unknown status {entry.get('status')!r} for {guid!r}")
+        state[guid] = ShowState(
+            title=entry.get("title") or "",
+            status=status,
+            since=entry.get("since") or "",
+        )
+    return state
+
+
+def save_state(path: str | Path, state: dict[str, ShowState]) -> None:
+    """Write the state atomically.
+
+    A half-written state file is worse than none: it would be read back as corrupt and
+    stop the loop. Writing to a sibling temporary file and renaming makes the swap
+    atomic on the same filesystem.
+    """
+    file = Path(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": STATE_VERSION,
+        "series": {guid: show.to_json() for guid, show in sorted(state.items())},
+    }
+    temp = file.with_suffix(file.suffix + ".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(file)
+
+
+# ---------------------------------------------------------------------------
+# The decision
+# ---------------------------------------------------------------------------
+
+
+def plan_sync(
+    watchlist: dict[str, str],
+    has_pending: dict[str, bool | None],
+    state: dict[str, ShowState],
+) -> SyncPlan:
+    """Decide what to change.
+
+    watchlist:   guid -> title, exactly what is in the watchlist right now
+    has_pending: guid -> True (something to watch), False (all watched), or None when it
+                 could not be judged — the show is not on the server, or the read failed
+    state:       what the script remembers, from load_state
+
+    A None verdict never causes a write. A show missing from the server is not a
+    finished show, and a failed read must never remove anything.
+    """
+    to_remove: list[str] = []
+    to_readd: list[str] = []
+    abandoned: list[str] = []
+    kept: list[str] = []
+    unjudged: list[str] = []
+
+    for guid in watchlist:
+        pending = has_pending.get(guid)
+        if pending is None:
+            unjudged.append(guid)
+        elif pending:
+            kept.append(guid)
+        else:
+            to_remove.append(guid)
+
+    for guid, show in state.items():
+        if guid in watchlist:
+            continue
+        if show.status == STATUS_IN_WATCHLIST:
+            # It was in the watchlist with something left to watch, and now it is gone.
+            # The script only removes finished shows, so this was the user pressing
+            # Remove. Forget it: it returns only if the user adds it again by hand.
+            abandoned.append(guid)
+            continue
+        pending = has_pending.get(guid)
+        if pending is None:
+            unjudged.append(guid)
+        elif pending:
+            to_readd.append(guid)
+
+    return SyncPlan(
+        to_remove=tuple(to_remove),
+        to_readd=tuple(to_readd),
+        abandoned=tuple(abandoned),
+        kept=tuple(kept),
+        unjudged=tuple(unjudged),
+    )
+
+
+def apply_plan(
+    state: dict[str, ShowState],
+    plan: SyncPlan,
+    watchlist: dict[str, str],
+    titles: dict[str, str],
+    today: str,
+) -> dict[str, ShowState]:
+    """The state after the plan has been carried out. Returns a new dict; the input is
+    never mutated."""
+    updated = dict(state)
+
+    def title_of(guid: str) -> str:
+        return (
+            watchlist.get(guid)
+            or titles.get(guid)
+            or (guid in updated and updated[guid].title)
+            or guid
+        )
+
+    for guid in plan.abandoned:
+        updated.pop(guid, None)
+
+    for guid in plan.kept:
+        current = updated.get(guid)
+        if current is None or current.status != STATUS_IN_WATCHLIST:
+            updated[guid] = ShowState(title_of(guid), STATUS_IN_WATCHLIST, today)
+        else:
+            updated[guid] = replace(current, title=title_of(guid))
+
+    for guid in plan.to_readd:
+        updated[guid] = ShowState(title_of(guid), STATUS_IN_WATCHLIST, today)
+
+    for guid in plan.to_remove:
+        updated[guid] = ShowState(title_of(guid), STATUS_SCRIPT_REMOVED, today)
+
+    return updated
+
+
+def removal_brake_reason(plan: SyncPlan, watchlist_size: int, max_removals: int) -> str | None:
+    """Why this plan must not be carried out, or None when it is safe.
+
+    The watchlist is the user's own curated list. A bug that decides every show is
+    finished would empty it in one pass, and the only way back is the backup file. The
+    brake makes that failure loud instead of silent.
+    """
+    if max_removals <= 0:
+        return None
+    if len(plan.to_remove) > max_removals:
+        return (
+            f"the plan removes {len(plan.to_remove)} shows at once, above the limit of "
+            f"{max_removals} (MAX_REMOVALS_PER_RUN). Nothing was written"
+        )
+    if watchlist_size and len(plan.to_remove) == watchlist_size:
+        return (
+            f"the plan removes ALL {watchlist_size} shows from the watchlist, which is "
+            "almost certainly a read error. Nothing was written"
+        )
+    return None

@@ -85,7 +85,7 @@ class TestPagination:
     def test_the_page_count_is_observable_in_debug(self, caplog):
         account = two_pages()
 
-        with caplog.at_level(logging.DEBUG, logger="pendentes"):
+        with caplog.at_level(logging.DEBUG, logger="watchlist"):
             read_watchlist(account)
 
         assert "137" in caplog.text
@@ -101,7 +101,7 @@ class TestClassification:
         with pytest.raises(TransientError) as caught:
             read_watchlist(account)
 
-        assert caught.value.reason == "watchlist-inacessivel"
+        assert caught.value.reason == "watchlist-unreachable"
         assert caught.value.attempts == 3
         assert account.pings == 1
 

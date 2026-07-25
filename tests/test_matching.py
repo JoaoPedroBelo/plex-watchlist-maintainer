@@ -58,12 +58,12 @@ class TestMatchShow:
         wrong one."""
         server = FakeServer(results=[FakeShow(101, GUID, section=9)])
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "nenhum")
+        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
 
     def test_a_show_not_on_the_server_is_not_an_error(self):
         server = FakeServer(results=[])
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "nenhum")
+        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
 
     def test_not_found_from_the_search_is_treated_as_no_results(self):
         server = FakeServer()
@@ -73,7 +73,7 @@ class TestMatchShow:
 
         server.library.search = raising
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "nenhum")
+        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
 
     def test_duplicates_pick_the_one_with_most_episodes(self, caplog):
         """The choice is unchanged; only the log level moved. Both ratingKeys still have
@@ -84,13 +84,13 @@ class TestMatchShow:
         big = FakeShow(202, GUID, section=2, leaves=40)
         server = FakeServer(results=[small, big])
 
-        with caplog.at_level(logging.DEBUG, logger="pendentes"):
+        with caplog.at_level(logging.DEBUG, logger="watchlist"):
             show, _ = match_show(server, FakeWatchlistItem(GUID), {1, 2})
 
         assert show is big
         assert "101" in caplog.text
         assert "202" in caplog.text
-        assert "secao=" in caplog.text
+        assert "section=" in caplog.text
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
     def test_there_is_no_external_id_fallback(self):
@@ -99,7 +99,7 @@ class TestMatchShow:
         item = FakeWatchlistItem(GUID, guids=["tmdb://1399", "tvdb://121361"])
         server = FakeServer(results=[])
 
-        assert match_show(server, item, {1}) == (None, "nenhum")
+        assert match_show(server, item, {1}) == (None, "none")
         assert len(server.library.searches) == 1
 
     def test_the_lookup_is_scoped_to_shows(self):
@@ -125,7 +125,7 @@ class TestResolveSections:
     def test_no_show_section_at_all_is_a_config_error(self):
         server = FakeServer(sections=[FakeSection(2, "Filmes", "movie")])
 
-        with pytest.raises(ConfigError, match="nenhuma biblioteca de series"):
+        with pytest.raises(ConfigError, match="no TV show library"):
             resolve_sections(server, ())
 
     def test_accepts_a_comma_separated_list(self):

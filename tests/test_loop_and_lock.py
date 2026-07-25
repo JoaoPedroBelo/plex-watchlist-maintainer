@@ -37,7 +37,7 @@ def clear_stop_flag():
 
 @pytest.fixture
 def lock_path(tmp_path, monkeypatch):
-    path = tmp_path / "plex-pendentes.lock"
+    path = tmp_path / "plex-watchlist-maintainer.lock"
     monkeypatch.setattr(main, "LOCK_PATH", str(path))
     return path
 
@@ -145,7 +145,7 @@ class TestExitCodes:
         """Criterion 14: the container has to be visibly stopped, not pretending to work."""
         monkeypatch.setattr(main.os, "environ", {})
 
-        with caplog.at_level(logging.ERROR, logger="pendentes"):
+        with caplog.at_level(logging.ERROR, logger="watchlist"):
             assert main.main() == EXIT_CONFIG_ERROR
 
         assert "PLEX_TOKEN" in caplog.text
@@ -161,7 +161,7 @@ class TestExitCodes:
         finally:
             held.close()
 
-        assert "outra execucao em curso, a sair" in capsys.readouterr().out
+        assert "another run is in progress, exiting" in capsys.readouterr().out
 
     def test_a_config_error_inside_the_loop_notifies_and_exits_four(
         self, monkeypatch, lock_path, base_env, capsys
@@ -181,7 +181,7 @@ class TestExitCodes:
 
         assert main.main() == EXIT_CONFIG_ERROR
         assert [kind for kind, _ in sent] == ["config"]
-        assert "resumo: estado=falha motivo=playlist-smart" in capsys.readouterr().out
+        assert "summary: state=failed reason=playlist-smart" in capsys.readouterr().out
 
 
 class TestLoopSurvival:
@@ -193,14 +193,12 @@ class TestLoopSurvival:
 
         def unreachable(cfg, state):
             main._stop.set()
-            raise main.TransientError(
-                "servidor em baixo", reason="servidor-inacessivel", attempts=3
-            )
+            raise main.TransientError("the server is down", reason="server-unreachable", attempts=3)
 
         monkeypatch.setattr(main, "run_once", unreachable)
 
         assert main.main() == 0
-        assert "resumo: estado=falha motivo=servidor-inacessivel tentativas=3" in (
+        assert "summary: state=failed reason=server-unreachable attempts=3" in (
             capsys.readouterr().out
         )
 
@@ -211,12 +209,12 @@ class TestLoopSurvival:
 
         def bug(cfg, state):
             main._stop.set()
-            raise ZeroDivisionError("bug numa serie")
+            raise ZeroDivisionError("a bug in one show")
 
         monkeypatch.setattr(main, "run_once", bug)
 
         assert main.main() == 0
-        assert "resumo: estado=falha motivo=excecao-inesperada" in capsys.readouterr().out
+        assert "summary: state=failed reason=unexpected-exception" in capsys.readouterr().out
 
     def test_authentication_notifies_once_and_waits_the_long_backoff(
         self, monkeypatch, lock_path, base_env, capsys
@@ -243,7 +241,7 @@ class TestLoopSurvival:
         assert main.main() == 0
         assert sent == ["auth"]
         assert waited == [AUTH_BACKOFF_SECONDS]
-        assert "resumo: estado=espera-auth restante=6h" in capsys.readouterr().out
+        assert "summary: state=auth-wait remaining=6h" in capsys.readouterr().out
 
 
 class TestAuthSuspicion:
@@ -253,8 +251,8 @@ class TestAuthSuspicion:
         cfg = load_config(base_env)
         state = LoopState()
 
-        _notify_auth_once(cfg, state, "auth", "mensagem")
-        _notify_auth_once(cfg, state, "auth", "mensagem")
+        _notify_auth_once(cfg, state, "auth", "a message")
+        _notify_auth_once(cfg, state, "auth", "a message")
 
         assert sent == ["auth"]
 
@@ -268,8 +266,8 @@ class TestAuthSuspicion:
         cfg = load_config(base_env)
         state = LoopState()
 
-        _notify_auth_once(cfg, state, "auth", "mensagem")
-        _notify_auth_once(cfg, state, "auth", "mensagem")
+        _notify_auth_once(cfg, state, "auth", "a message")
+        _notify_auth_once(cfg, state, "auth", "a message")
 
         assert attempts == ["auth", "auth"]
         assert state.auth_notified is False
@@ -282,11 +280,11 @@ class TestAuthSuspicion:
         cfg = load_config(base_env)
         state = LoopState(suspicious_watchlist=3)
 
-        with caplog.at_level(logging.ERROR, logger="pendentes"):
+        with caplog.at_level(logging.ERROR, logger="watchlist"):
             assert _escalate_auth_suspicion(cfg, state) is True
 
-        assert kinds == ["auth-suspeita"]
-        assert "suspeita de autenticacao" in caplog.text
+        assert kinds == ["auth-suspected"]
+        assert "suspected authentication problem" in caplog.text
 
 
 class TestMarkSuccess:
@@ -302,7 +300,7 @@ class TestMarkSuccess:
         """The file is ephemeral: if it disappears the script behaves identically."""
         monkeypatch.setattr(main, "LAST_SUCCESS_PATH", "/nao/existe/last_success")
 
-        with caplog.at_level(logging.WARNING, logger="pendentes"):
+        with caplog.at_level(logging.WARNING, logger="watchlist"):
             mark_success()
 
-        assert "nao foi possivel escrever" in caplog.text
+        assert "could not write" in caplog.text

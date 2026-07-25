@@ -1,11 +1,12 @@
-"""Plex Pendentes — keeps a Plex playlist with the next unwatched episode of every
-show on the user's watchlist.
+"""Plex Watchlist Maintainer — keeps the Plex watchlist showing only what is left to watch.
 
-Input is the Plex watchlist, which is read-only for this script. Output is a single
-playlist, reconciled in place. There is no persistent domain state: every iteration
-recomputes the desired result from scratch and converges to it.
+The watchlist is the output of this program. A show with nothing left to watch comes out;
+a show that gains something to watch goes back in; a show the user removed by hand never
+comes back until they add it again.
 
-See docs/specs/spec-plex-pendentes.md for the full specification.
+That last rule is why there is a state file: the script has to keep looking at shows that
+are no longer in the watchlist, and it has to be able to tell its own removals from the
+user's. See sync.py for the decision, which is pure, and docs/ for the rest.
 """
 
 from __future__ import annotations
@@ -19,9 +20,9 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from types import FrameType
 
 import requests
@@ -29,8 +30,10 @@ from plexapi.exceptions import BadRequest, NotFound, Unauthorized
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
 
+import sync
+
 VERSION = "1.0.0"
-LOGGER_NAME = "pendentes"
+LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
 #: else — including "another run holds the lock" — exits 0.
@@ -55,18 +58,10 @@ SLOW_ITERATION_SECONDS_PER_SHOW = 2.0
 #: server reachable before the failure is reclassified as suspected authentication.
 AUTH_SUSPICION_ITERATIONS = 3
 
-#: Consecutive iterations with an empty desired set required before the playlist is
-#: deleted. Deleting is the only irreversible operation: it breaks the user's pin.
-EMPTY_ITERATIONS_BEFORE_DELETE = 2
-
-#: Written to the playlist's summary on creation. It is one of the two things that
-#: authorise deletion, and it lives on the Plex side — not local state.
-PLAYLIST_SUMMARY_MARKER = "gerida automaticamente por plex-pendentes"
-
 #: Season number of the specials, excluded unless INCLUDE_SPECIALS is set.
 SEASON_SPECIALS = 0
 
-LOCK_PATH = "/tmp/plex-pendentes.lock"
+LOCK_PATH = "/tmp/plex-watchlist-maintainer.lock"
 LAST_SUCCESS_PATH = "/tmp/last_success"
 
 #: The webhook is itself a network call: without an explicit timeout an unreachable
@@ -77,8 +72,22 @@ WEBHOOK_MAX_ATTEMPTS = 2
 #: The sleep is sliced so a SIGTERM is noticed in seconds, not after INTERVAL_MINUTES.
 SLEEP_SLICE_SECONDS = 5
 
-VALID_ORDERS = ("airdate", "title")
+#: How often, in minutes, to ask the cheap question "has this account watched anything
+#: since the last pass?" while waiting for the next full pass.
+#:
+#: Measured on a 177-show state: a full pass is 289 requests and ~41 s, because every
+#: show costs a GUID lookup. This check is a single GET to /status/sessions/history/all
+#: with maxresults=1, measured at 76-95 ms. Polling it every minute is 60 requests an
+#: hour against the 289 the hourly pass already makes, and it is what takes the delay
+#: between finishing a show and it leaving the watchlist from INTERVAL_MINUTES down to
+#: about a minute.
+DEFAULT_POLL_MINUTES = 1
+
 VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+#: Where the tracked-shows state lives. Must be on a volume: without it the script
+#: forgets which shows it removed, and those shows stop coming back.
+DEFAULT_STATE_PATH = "/data/state.json"
 
 log = logging.getLogger(LOGGER_NAME)
 
@@ -92,10 +101,11 @@ class ConfigError(Exception):
     """Invalid configuration. Nothing will change without human intervention, so the
     process exits with EXIT_CONFIG_ERROR instead of retrying forever.
 
-    `reason` carries the greppable slug for the `resumo: estado=falha` line, for the
-    configuration errors that are only detectable once the iteration is under way
-    (a smart playlist, two homonymous playlists). Configuration errors caught before the
-    loop starts have no iteration to summarise and leave it as None.
+    `reason` carries the greppable slug for the `summary: state=failed` line, for the
+    configuration errors that are only detectable once the iteration is under way (a
+    TV_LIBRARY naming a library the server does not have, a PLEX_SERVER_NAME missing from
+    the account). Configuration errors caught before the loop starts have no iteration to
+    summarise and leave it as None.
     """
 
     def __init__(self, message: str, reason: str | None = None) -> None:
@@ -104,8 +114,8 @@ class ConfigError(Exception):
 
 
 class IterationFailed(Exception):
-    """The iteration could not be completed. The playlist is left untouched and the
-    canonical `resumo: estado=falha` line is emitted with a greppable reason slug."""
+    """The iteration could not be completed. The watchlist is left untouched and the
+    canonical `summary: state=failed` line is emitted with a greppable reason slug."""
 
     def __init__(self, message: str, reason: str, attempts: int | None = None) -> None:
         super().__init__(message)
@@ -114,16 +124,16 @@ class IterationFailed(Exception):
 
 
 class TransientError(IterationFailed):
-    """Network, timeout or 5xx failure. Retried on the next iteration; the playlist is
+    """Network, timeout or 5xx failure. Retried on the next iteration; the watchlist is
     left untouched."""
 
 
 class PartialIterationError(IterationFailed):
-    """At least one show failed to be evaluated. Reconciliation is aborted: a read
-    failure must never be allowed to remove an episode from the playlist."""
+    """At least one show failed to be evaluated. The whole plan is abandoned: a read
+    failure must never be allowed to remove a show from the watchlist."""
 
     def __init__(self, failures: int) -> None:
-        super().__init__(f"{failures} serie(s) falharam a avaliacao", reason="iteracao-parcial")
+        super().__init__(f"{failures} show(s) could not be evaluated", reason="partial-iteration")
         self.failures = failures
 
 
@@ -137,11 +147,12 @@ class Config:
     token: str
     server_name: str
     baseurl: str | None
-    playlist_name: str
     tv_libraries: tuple[str, ...]
     interval_seconds: int
+    poll_seconds: int
     include_specials: bool
-    order: str
+    state_path: str
+    max_removals_per_run: int
     notify_webhook_url: str | None
     dry_run: bool
     log_level: str
@@ -155,7 +166,7 @@ def _env_bool(env: dict[str, str], name: str, default: bool) -> bool:
         return True
     if raw in ("0", "false", "no", "off"):
         return False
-    raise ConfigError(f"{name} tem de ser true ou false, recebido {raw!r}")
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
 
 
 def _env_int(env: dict[str, str], name: str, default: int, minimum: int) -> int:
@@ -165,9 +176,9 @@ def _env_int(env: dict[str, str], name: str, default: int, minimum: int) -> int:
     try:
         value = int(raw)
     except ValueError as exc:
-        raise ConfigError(f"{name} tem de ser um inteiro, recebido {raw!r}") from exc
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
     if value < minimum:
-        raise ConfigError(f"{name} tem de ser >= {minimum}, recebido {value}")
+        raise ConfigError(f"{name} must be >= {minimum}, got {value}")
     return value
 
 
@@ -178,7 +189,7 @@ def load_config(env: dict[str, str]) -> Config:
     """
     token = env.get("PLEX_TOKEN", "").strip()
     if not token:
-        raise ConfigError("PLEX_TOKEN em falta")
+        raise ConfigError("PLEX_TOKEN is missing")
 
     # PLEX_SERVER_NAME is required even with PLEX_BASEURL. PLEX_BASEURL only overrides
     # the URL: the access token for a *shared* server still has to be resolved through
@@ -186,31 +197,28 @@ def load_config(env: dict[str, str]) -> Config:
     # authenticates directly against someone else's PMS.
     server_name = env.get("PLEX_SERVER_NAME", "").strip()
     if not server_name:
-        raise ConfigError("PLEX_SERVER_NAME em falta (obrigatorio, mesmo com PLEX_BASEURL)")
+        raise ConfigError("PLEX_SERVER_NAME is missing (required even with PLEX_BASEURL)")
     baseurl = env.get("PLEX_BASEURL", "").strip().rstrip("/") or None
-
-    order = env.get("ORDER", "").strip().lower() or "airdate"
-    if order not in VALID_ORDERS:
-        raise ConfigError(f"ORDER tem de ser um de {VALID_ORDERS}, recebido {order!r}")
 
     libraries = tuple(name.strip() for name in env.get("TV_LIBRARY", "").split(",") if name.strip())
 
     log_level = env.get("LOG_LEVEL", "").strip().upper() or "INFO"
     if log_level not in VALID_LOG_LEVELS:
-        raise ConfigError(f"LOG_LEVEL tem de ser um de {VALID_LOG_LEVELS}, recebido {log_level!r}")
+        raise ConfigError(f"LOG_LEVEL must be one of {VALID_LOG_LEVELS}, got {log_level!r}")
 
     return Config(
         token=token,
         server_name=server_name,
         baseurl=baseurl,
-        # Deliberately hard to collide with: "Pendentes" alone is a common Portuguese
-        # word and very likely already in use by the user, and appropriating their
-        # playlist would eventually delete it.
-        playlist_name=env.get("PLAYLIST_NAME", "").strip() or "Pendentes (auto)",
         tv_libraries=libraries,
         interval_seconds=_env_int(env, "INTERVAL_MINUTES", 360, minimum=1) * 60,
+        poll_seconds=_env_int(env, "POLL_MINUTES", DEFAULT_POLL_MINUTES, minimum=1) * 60,
         include_specials=_env_bool(env, "INCLUDE_SPECIALS", False),
-        order=order,
+        # The state is what lets a show come back, and what tells a hand-removal apart
+        # from the script's own. Losing it is not fatal but it does forget which shows
+        # were taken out — so it belongs on a mounted volume, not in the container.
+        state_path=env.get("STATE_PATH", "").strip() or DEFAULT_STATE_PATH,
+        max_removals_per_run=_env_int(env, "MAX_REMOVALS_PER_RUN", 25, minimum=0),
         notify_webhook_url=env.get("NOTIFY_WEBHOOK_URL", "").strip() or None,
         dry_run=_env_bool(env, "DRY_RUN", False),
         log_level=log_level,
@@ -302,126 +310,6 @@ def setup_logging(level: str, token: str, stream: object | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class EpisodeRef:
-    """A single episode, flattened out of the plexapi object graph so the selection
-    rules can be unit tested without a Plex server."""
-
-    rating_key: int
-    show_title: str
-    season: int
-    episode: int
-    title: str
-    aired: date | None = None
-
-    @property
-    def code(self) -> str:
-        return f"S{self.season:02d}E{self.episode:02d}"
-
-    def __str__(self) -> str:
-        return f"{self.show_title} {self.code} — {self.title}"
-
-
-def _position(ref: EpisodeRef) -> tuple[int, int]:
-    return (ref.season, ref.episode)
-
-
-def _eligible(refs: Iterable[EpisodeRef], include_specials: bool) -> list[EpisodeRef]:
-    if include_specials:
-        return list(refs)
-    return [ref for ref in refs if ref.season != SEASON_SPECIALS]
-
-
-def highest_watched(
-    watched: Iterable[EpisodeRef], include_specials: bool
-) -> tuple[int, int] | None:
-    """Highest (season, episode) among the watched episodes, by numbering.
-
-    Never by view date: someone on season 5 who revisits an episode of season 1 must
-    not see the list jump back to season 1.
-    """
-    positions = [_position(ref) for ref in _eligible(watched, include_specials)]
-    return max(positions) if positions else None
-
-
-def choose_episode(
-    on_deck: EpisodeRef | None,
-    watched: Sequence[EpisodeRef],
-    unwatched: Sequence[EpisodeRef],
-    include_specials: bool,
-) -> EpisodeRef | None:
-    """Pick the episode that represents this show in the playlist.
-
-    The server's On Deck is preferred, because it is exactly what the user sees in
-    Continue Watching. It is only accepted when it sits strictly above the highest
-    watched episode: when a finished show is being rewatched from the start, the server
-    offers an early episode, and returning it would walk the list backwards.
-
-    Falls back to the first unwatched episode above the highest watched one, which is
-    what makes this script useful at all — the server's On Deck is bounded by the
-    admin's "weeks to consider" window and returns None for shows finished long ago.
-
-    Returns None when the show has nothing pending; the caller logs the reason.
-    """
-    limit = highest_watched(watched, include_specials)
-
-    if on_deck is not None:
-        is_eligible = include_specials or on_deck.season != SEASON_SPECIALS
-        moves_forward = limit is None or _position(on_deck) > limit
-        if is_eligible and moves_forward:
-            return on_deck
-
-    candidates = sorted(_eligible(unwatched, include_specials), key=_position)
-    if not candidates:
-        return None
-    if limit is None:
-        return candidates[0]
-    return next((ref for ref in candidates if _position(ref) > limit), None)
-
-
-def exclusion_reason(
-    on_deck: EpisodeRef | None,
-    watched: Sequence[EpisodeRef],
-    unwatched: Sequence[EpisodeRef],
-    include_specials: bool,
-) -> str:
-    """Why a show did not make it into the playlist. This is the single most useful
-    DEBUG field: without it, "my show is missing" means reading code."""
-    if not unwatched:
-        return "todos os episodios vistos"
-    if not _eligible(unwatched, include_specials):
-        return "so ha episodios pendentes na temporada 0 e INCLUDE_SPECIALS=false"
-    limit = highest_watched(watched, include_specials)
-    if limit is not None:
-        return f"sem episodios pendentes acima do ultimo visto S{limit[0]:02d}E{limit[1]:02d}"
-    return "sem episodio elegivel"
-
-
-def warn_about_missing_air_dates(chosen: Sequence[EpisodeRef], order: str) -> None:
-    """One WARNING per iteration for the chosen episodes that have no air date.
-
-    A missing air date only has a visible consequence when the playlist is ordered by
-    air date, and only for the episodes that actually go in: those sort last. Warning per
-    episode read — the previous behaviour — produced dozens of lines per iteration for a
-    single badly tagged series, none of them actionable.
-    """
-    if order != "airdate":
-        return
-    undated = [ref for ref in chosen if ref.aired is None]
-    if not undated:
-        return
-
-    sample = ", ".join(f"{ref.show_title} {ref.code}" for ref in undated[:5])
-    if len(undated) > 5:
-        sample += f", e mais {len(undated) - 5}"
-    log.warning(
-        "%d de %d episodios escolhidos nao tem data de estreia e ficam no fim da playlist: %s",
-        len(undated),
-        len(chosen),
-        sample,
-    )
-
-
 def slow_iteration_budget(matched_shows: int) -> float:
     """How long an iteration may take before it is worth a WARNING.
 
@@ -433,30 +321,6 @@ def slow_iteration_budget(matched_shows: int) -> float:
     return max(SLOW_ITERATION_FLOOR_SECONDS, SLOW_ITERATION_SECONDS_PER_SHOW * matched_shows)
 
 
-def sort_episodes(refs: Sequence[EpisodeRef], order: str) -> list[EpisodeRef]:
-    """Order the playlist contents. Episodes without an air date sort last, and None is
-    never compared against a date."""
-    if order == "title":
-        return sorted(refs, key=lambda r: (r.show_title.casefold(), r.season, r.episode))
-    return sorted(
-        refs,
-        key=lambda r: (r.aired is None, r.aired or date.min, r.show_title.casefold()),
-    )
-
-
-def reconcile_plan(desired: Sequence[int], current: Sequence[int]) -> tuple[list[int], list[int]]:
-    """Compare the desired set of ratingKeys against the playlist's current set.
-
-    Returns (to_add, to_remove) preserving the input order, so log lines read in the
-    same order as the playlist.
-    """
-    desired_set = set(desired)
-    current_set = set(current)
-    to_add = [key for key in desired if key not in current_set]
-    to_remove = [key for key in current if key not in desired_set]
-    return to_add, to_remove
-
-
 # ---------------------------------------------------------------------------
 # Plex adapters — everything that touches the network lives below this line
 # ---------------------------------------------------------------------------
@@ -465,12 +329,13 @@ def reconcile_plan(desired: Sequence[int], current: Sequence[int]) -> tuple[list
 def with_retries[T](
     action: Callable[[], T],
     description: str,
-    reason: str = "servidor-inacessivel",
+    reason: str = "server-unreachable",
 ) -> T:
     """Run a read against Plex, retrying transient failures with backoff.
 
-    Only idempotent reads go through here. Writes (addItems / removeItems / delete) are
-    never retried without re-reading the state first, or the effect gets duplicated.
+    Only idempotent reads go through here. Watchlist writes are wrapped individually and
+    are idempotent by nature (adding what is already there, removing what is already gone,
+    both answer BadRequest), so a retry cannot double an effect.
 
     Unauthorized is re-raised immediately: retrying a bad token only hammers the API.
     Note the except order — Unauthorized is a subclass of BadRequest, so catching
@@ -486,7 +351,7 @@ def with_retries[T](
             last_error = exc
             if attempt < len(RETRY_BACKOFF_SECONDS):
                 log.warning(
-                    "%s falhou (tentativa %d/%d): %s — nova tentativa em %ds",
+                    "%s failed (attempt %d/%d): %s — retrying in %ds",
                     description,
                     attempt,
                     len(RETRY_BACKOFF_SECONDS),
@@ -496,14 +361,14 @@ def with_retries[T](
                 time.sleep(delay)
             else:
                 log.warning(
-                    "%s falhou (tentativa %d/%d): %s",
+                    "%s failed (attempt %d/%d): %s",
                     description,
                     attempt,
                     len(RETRY_BACKOFF_SECONDS),
                     exc,
                 )
     raise TransientError(
-        f"{description} falhou depois de {len(RETRY_BACKOFF_SECONDS)} tentativas: {last_error}",
+        f"{description} failed after {len(RETRY_BACKOFF_SECONDS)} attempts: {last_error}",
         reason=reason,
         attempts=len(RETRY_BACKOFF_SECONDS),
     )
@@ -516,36 +381,36 @@ def connect(cfg: Config) -> tuple[MyPlexAccount, PlexServer]:
     when PLEX_BASEURL is set: PLEX_BASEURL overrides only the URL used to reach the
     server, never the identity used to talk to it.
     """
-    account = with_retries(lambda: MyPlexAccount(token=cfg.token), "autenticacao")
+    account = with_retries(lambda: MyPlexAccount(token=cfg.token), "authentication")
 
     try:
         resource = with_retries(
             lambda: account.resource(cfg.server_name),
-            f"resolucao do servidor {cfg.server_name}",
+            f"resolving server {cfg.server_name}",
         )
     except NotFound as exc:
         raise ConfigError(
-            f"PLEX_SERVER_NAME: o servidor {cfg.server_name!r} nao existe nesta conta"
+            f"PLEX_SERVER_NAME: server {cfg.server_name!r} does not exist on this account"
         ) from exc
 
     if cfg.baseurl:
         server = with_retries(
             lambda: PlexServer(cfg.baseurl, resource.accessToken or cfg.token),
-            f"ligacao a {cfg.baseurl}",
+            f"connecting to {cfg.baseurl}",
         )
     else:
-        server = with_retries(lambda: resource.connect(), f"ligacao ao servidor {cfg.server_name}")
+        server = with_retries(lambda: resource.connect(), f"connecting to {cfg.server_name}")
     return account, server
 
 
 def resolve_sections(server: PlexServer, names: Sequence[str]) -> list:
     """The show sections to search in: the configured ones, or every show section."""
-    all_sections = with_retries(lambda: server.library.sections(), "leitura das bibliotecas")
+    all_sections = with_retries(lambda: server.library.sections(), "reading the libraries")
     show_sections = [section for section in all_sections if section.type == "show"]
 
     if not names:
         if not show_sections:
-            raise ConfigError("o servidor nao tem nenhuma biblioteca de series")
+            raise ConfigError("the server has no TV show library")
         return show_sections
 
     # Names are compared trimmed and case-insensitively, as documented: the user types
@@ -553,10 +418,10 @@ def resolve_sections(server: PlexServer, names: Sequence[str]) -> list:
     by_name = {section.title.strip().casefold(): section for section in show_sections}
     missing = [name for name in names if name.strip().casefold() not in by_name]
     if missing:
-        available = ", ".join(sorted(s.title for s in show_sections)) or "(nenhuma)"
+        available = ", ".join(sorted(s.title for s in show_sections)) or "(none)"
         raise ConfigError(
-            f"TV_LIBRARY aponta para bibliotecas inexistentes: {', '.join(missing)}. "
-            f"Bibliotecas de series disponiveis: {available}"
+            f"TV_LIBRARY names libraries that do not exist: {', '.join(missing)}. "
+            f"Available show libraries: {available}"
         )
     return [by_name[name.strip().casefold()] for name in names]
 
@@ -571,8 +436,8 @@ def read_watchlist(account: MyPlexAccount) -> list:
     try:
         shows = with_retries(
             lambda: account.watchlist(libtype="show"),
-            "leitura da watchlist",
-            reason="watchlist-inacessivel",
+            "reading the watchlist",
+            reason="watchlist-unreachable",
         )
     except TransientError:
         # Before accepting "transient", confirm the account still resolves against
@@ -580,7 +445,7 @@ def read_watchlist(account: MyPlexAccount) -> list:
         # so this call is the unambiguous signal.
         revalidate_account(account)
         raise
-    log.debug("watchlist: %d series lidas (paginacao interna do plexapi)", len(shows))
+    log.debug("watchlist: %d shows read (plexapi paginates internally)", len(shows))
     return shows
 
 
@@ -595,10 +460,33 @@ def revalidate_account(account: MyPlexAccount) -> None:
     except Unauthorized:
         raise
     except Exception as exc:  # noqa: BLE001 — inconclusive, never fatal
-        log.debug("revalidacao da conta inconclusiva: %s", exc)
+        log.debug("account revalidation inconclusive: %s", exc)
         return
     if not alive:
-        raise Unauthorized("a conta deixou de responder em plex.tv com este token")
+        raise Unauthorized("the account no longer responds on plex.tv with this token")
+
+
+def newest_view(server: PlexServer, since: datetime) -> datetime | None:
+    """When this account last watched something, if that was after `since`.
+
+    One GET to /status/sessions/history/all, sorted newest first and capped at a single
+    result — the cheapest question the server can be asked, and the trigger that lets a
+    finished show leave the watchlist in about a minute instead of INTERVAL_MINUTES.
+
+    Deliberately NOT wrapped in with_retries: this runs every POLL_MINUTES and is only an
+    accelerator. Retrying with the 5/15/45 s backoff would stretch a one-minute tick past
+    a minute and log three warnings per tick while the server is down, to speed up
+    something the scheduled pass does anyway. A failed check is skipped, not retried.
+
+    Naive local datetimes throughout, because that is what plexapi hands back: viewedAt
+    comes from datetime.fromtimestamp() (utils.py), so comparing it against an aware UTC
+    datetime raises TypeError. Both sides are converted in the same process, so the epoch
+    arithmetic is consistent whatever the container's timezone.
+    """
+    entries = server.history(maxresults=1, mindate=since)
+    if not entries:
+        return None
+    return getattr(entries[0], "viewedAt", None)
 
 
 def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object | None, str]:
@@ -610,16 +498,16 @@ def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object 
     configured ones afterwards.
 
     There is deliberately no fallback: matching by external ids (tmdb/tvdb/imdb) is out
-    of scope in v1, and matching by title is never acceptable — putting the wrong show
-    in the playlist is worse than putting none. A show that does not match is normal and
-    expected (it is simply not on the server yet).
+    of scope in v1, and matching by title is never acceptable — judging the wrong show is
+    how a watchlist entry gets removed for episodes someone else watched. A show that does
+    not match is normal and expected (it is simply not on the server yet).
 
     Returns (show or None, method used).
     """
     try:
         results = with_retries(
             lambda: server.library.search(guid=item.guid, libtype="show"),
-            f"consulta por guid {item.guid}",
+            f"guid lookup {item.guid}",
         )
     except NotFound:
         results = []
@@ -629,11 +517,11 @@ def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object 
     ]
 
     if not candidates:
-        return None, "nenhum"
+        return None, "none"
 
     if len(candidates) > 1:
         described = ", ".join(
-            f"ratingKey={show.ratingKey} secao={getattr(show, 'librarySectionID', '?')}"
+            f"ratingKey={show.ratingKey} section={getattr(show, 'librarySectionID', '?')}"
             for show in candidates
         )
         chosen = max(candidates, key=lambda show: show.leafCount or 0)
@@ -652,8 +540,8 @@ def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object 
 
         if picked_less_progress:
             log.warning(
-                "serie duplicada com progresso divergente: %s (%s) — escolhido "
-                "ratingKey=%s com %s episodios e %s vistos, mas ratingKey=%s tem %s vistos",
+                "duplicate show with diverging progress: %s (%s) — picked "
+                "ratingKey=%s with %s episodes and %s watched, but ratingKey=%s has %s watched",
                 item.title,
                 described,
                 chosen.ratingKey,
@@ -664,8 +552,8 @@ def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object 
             )
         else:
             log.debug(
-                "serie duplicada na biblioteca: %s (%s) — escolhido ratingKey=%s com "
-                "%s episodios (progresso coincidente, escolha inocua)",
+                "duplicate show in the library: %s (%s) — picked ratingKey=%s with "
+                "%s episodes (progress agrees, the choice is harmless)",
                 item.title,
                 described,
                 chosen.ratingKey,
@@ -676,363 +564,47 @@ def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object 
     return candidates[0], "guid"
 
 
-def _to_ref(episode, show_title: str) -> EpisodeRef | None:
-    """Flatten a plexapi Episode.
+def show_has_pending(show, include_specials: bool) -> bool:
+    """Does this show still have anything to watch?
 
-    Reads the season through the seasonNumber property, never through raw parentIndex:
-    parentIndex is None on libraries that hide seasons within the show (skipParent), and
-    seasonNumber falls back to the season object in that case. Using parentIndex
-    directly would silently drop every episode of such a show.
+    That is the only question the watchlist rules need — new episodes and old gaps count
+    the same. leafCount/viewedLeafCount are counters the server keeps on the show itself,
+    so this costs no extra request, unlike walking the episodes.
 
-    Returns None when the numbering is unusable, since ordering would be undefined.
+    With specials excluded the counters cannot be trusted, because they include season 0:
+    a show whose only unwatched episode is a special would look pending. In that case the
+    episodes are read and season 0 filtered out.
     """
-    season = getattr(episode, "seasonNumber", None)
-    number = getattr(episode, "index", None)
-    if not isinstance(season, int) or not isinstance(number, int):
-        log.debug(
-            "episodio sem numeracao utilizavel em %s (ratingKey %s) — ignorado",
-            show_title,
-            getattr(episode, "ratingKey", "?"),
-        )
-        return None
+    leaf = getattr(show, "leafCount", None) or 0
+    viewed = getattr(show, "viewedLeafCount", None) or 0
 
-    aired = getattr(episode, "originallyAvailableAt", None)
-    if isinstance(aired, datetime):
-        aired = aired.date()
-    if aired is None:
-        # DEBUG, not WARNING: this runs for every watched and unwatched episode of every
-        # show, so a series with undated episodes produced dozens of identical warnings
-        # per iteration. It only has consequences for the episode actually chosen, and
-        # only when ordering by air date — which is where the WARNING now lives.
-        log.debug(
-            "episodio sem data de estreia: %s S%02dE%02d",
-            show_title,
-            season,
-            number,
-        )
+    if include_specials:
+        return viewed < leaf
+    if viewed >= leaf:
+        return False
 
-    return EpisodeRef(
-        rating_key=int(episode.ratingKey),
-        show_title=show_title,
-        season=season,
-        episode=number,
-        title=getattr(episode, "title", "") or "",
-        aired=aired,
-    )
+    unwatched = with_retries(lambda: show.unwatched(), f"unwatched episodes of {show.title}")
+    return any(getattr(ep, "seasonNumber", None) != SEASON_SPECIALS for ep in unwatched)
 
 
-def _refs(episodes: Iterable, show_title: str) -> list[EpisodeRef]:
-    return [ref for ref in (_to_ref(ep, show_title) for ep in episodes) if ref]
+def add_to_watchlist(account: MyPlexAccount, items: Sequence) -> None:
+    """Put shows back. Adding one that is already there raises BadRequest, which is a
+    no-op in disguise — the desired state already holds."""
+    for item in items:
+        try:
+            with_retries(lambda i=item: account.addToWatchlist(i), f"adding {item.title}")
+        except BadRequest as exc:
+            log.debug("%s was already on the watchlist: %s", item.title, exc)
 
 
-def episode_state(show) -> tuple[EpisodeRef | None, list[EpisodeRef], list[EpisodeRef]]:
-    """Read what is needed to choose this show's episode: On Deck, watched, unwatched.
-
-    unwatched() filters by viewCount=0, so an episode left half-played counts as
-    pending — which is what the spec requires, with no viewOffset handling of our own.
-    """
-    title = show.title
-    on_deck_raw = with_retries(lambda: show.onDeck(), f"onDeck de {title}")
-    watched = _refs(with_retries(lambda: show.watched(), f"vistos de {title}"), title)
-    unwatched = _refs(with_retries(lambda: show.unwatched(), f"pendentes de {title}"), title)
-    on_deck = _to_ref(on_deck_raw, title) if on_deck_raw is not None else None
-    return on_deck, watched, unwatched
-
-
-# ---------------------------------------------------------------------------
-# Playlist reconciliation
-# ---------------------------------------------------------------------------
-
-
-def find_playlist(server: PlexServer, name: str):
-    """Resolve the output playlist by exact title, case-insensitively.
-
-    Not plex.playlist(name): that one silently returns the first of several homonymous
-    playlists, and the Plex server does allow duplicates. Alternating between two
-    playlists would make the script write on every iteration. Not
-    plex.playlists(title=...) alone either: that is a partial server-side match and
-    would pick up a playlist called "Pendentes antigas" by accident.
-
-    Raises ConfigError when more than one playlist has the title — nothing is touched.
-    """
-    matches = with_retries(
-        lambda: server.playlists(title=name, title__iexact=name),
-        f"leitura das playlists com o titulo {name!r}",
-    )
-    if len(matches) > 1:
-        keys = ", ".join(str(playlist.ratingKey) for playlist in matches)
-        raise ConfigError(
-            f"PLAYLIST_NAME: existem {len(matches)} playlists com o titulo {name!r} "
-            f"(ratingKey {keys}). Nenhuma foi tocada — apagar ou renomear as duplicadas.",
-            reason="playlists-homonimas",
-        )
-    return matches[0] if matches else None
-
-
-def guard_playlist(playlist, name: str) -> None:
-    """A smart playlist is a configuration error, not something to work around.
-
-    addItems, removeItems and moveItem all raise BadRequest on smart playlists, and the
-    check is client-side, so verifying it costs nothing.
-    """
-    if playlist is not None and playlist.smart:
-        raise ConfigError(
-            f"PLAYLIST_NAME: a playlist {name!r} (ratingKey {playlist.ratingKey}) e smart "
-            "e nao pode ser reconciliada. Escolher outro PLAYLIST_NAME ou converter a "
-            "playlist na app. Nada foi alterado.",
-            reason="playlist-smart",
-        )
-
-
-@dataclass(frozen=True)
-class EmptyDesiredContext:
-    """What the deletion gate needs to know. Deleting the playlist is the only
-    irreversible operation in the script, so it is never inferred from a single empty
-    read."""
-
-    watchlist_count: int
-    matched: int
-    consecutive_empty: int
-
-
-@dataclass
-class ReconcileResult:
-    added: int = 0
-    removed: int = 0
-    playlist_size: int = 0
-    deleted: bool = False
-    created: bool = False
-    unchanged: bool = False
-
-
-def _foreign_items(items: Sequence[object]) -> list[object]:
-    """Items in the playlist that are not episodes: movies, tracks, anything the user
-    put there by hand."""
-    return [item for item in items if getattr(item, "type", None) != "episode"]
-
-
-def _deletion_blocked_reason(
-    playlist, items: Sequence[object], ctx: EmptyDesiredContext
-) -> str | None:
-    """Why the playlist must not be deleted, or None when deletion is authorised.
-
-    An empty desired set can mean "nothing left to watch" or it can mean "the read
-    failed and came back looking empty". The second must never delete anything.
-    """
-    if ctx.watchlist_count > 0 and ctx.matched == 0:
-        return (
-            f"a watchlist tem {ctx.watchlist_count} series e nenhuma emparelhou — "
-            "provavel problema de agente de metadados, playlist mantida"
-        )
-    marker = (getattr(playlist, "summary", "") or "").strip()
-    if marker != PLAYLIST_SUMMARY_MARKER and _foreign_items(items):
-        return (
-            "a playlist tem itens que nao sao episodios e nao foi criada por este "
-            "script — playlist mantida"
-        )
-    return None
-
-
-def _handle_empty_desired(
-    cfg: Config, playlist, ctx: EmptyDesiredContext, result: ReconcileResult
-) -> ReconcileResult:
-    """Nothing is pending. Every branch here defaults to leaving the playlist alone."""
-    if playlist is None:
-        log.info("sem alteracoes (nada pendente, playlist inexistente)")
-        result.unchanged = True
-        return result
-
-    items = with_retries(lambda: playlist.items(), f"leitura dos itens de {cfg.playlist_name}")
-    result.playlist_size = len(items)
-
-    blocked = _deletion_blocked_reason(playlist, items, ctx)
-    if blocked is not None:
-        log.warning("eliminacao da playlist %s bloqueada: %s", cfg.playlist_name, blocked)
-        result.unchanged = True
-        return result
-
-    if ctx.consecutive_empty < EMPTY_ITERATIONS_BEFORE_DELETE:
-        log.info("playlist vazia confirmada na proxima iteracao")
-        result.unchanged = True
-        return result
-
-    if cfg.dry_run:
-        log.info("[dry-run] apagaria a playlist %s (nada pendente)", cfg.playlist_name)
-        result.deleted = True
-        result.playlist_size = 0
-        return result
-
-    playlist.delete()
-    log.info("playlist %s apagada (nada pendente)", cfg.playlist_name)
-    result.deleted = True
-    result.playlist_size = 0
-    return result
-
-
-def _create_playlist(
-    server: PlexServer,
-    cfg: Config,
-    desired: Sequence[EpisodeRef],
-    episodes_by_key: dict[int, object],
-    result: ReconcileResult,
-) -> ReconcileResult:
-    """Create the playlist with the ORDER ordering. Never called with an empty list:
-    Playlist.create raises BadRequest client-side on items=[]."""
-    result.added = len(desired)
-    result.playlist_size = len(desired)
-
-    if cfg.dry_run:
-        for ref in desired:
-            log.info("[dry-run] + %s", ref)
-        log.info(
-            "[dry-run] criaria a playlist %s com %d episodios",
-            cfg.playlist_name,
-            len(desired),
-        )
-        return result
-
-    from plexapi.playlist import Playlist
-
-    # No smart=True: the default path sends smart=0 explicitly.
-    playlist = Playlist.create(
-        server, cfg.playlist_name, items=[episodes_by_key[ref.rating_key] for ref in desired]
-    )
-    try:
-        playlist.editSummary(PLAYLIST_SUMMARY_MARKER)
-    except (BadRequest, NotFound, requests.RequestException) as exc:
-        # The marker is one of the two conditions that authorise deletion later, so its
-        # absence is worth a WARNING — but it is not worth failing the iteration.
-        log.warning("nao foi possivel escrever o marcador na playlist: %s", exc)
-
-    for ref in desired:
-        log.info("+ %s", ref)
-    log.info("playlist %s criada com %d episodios", cfg.playlist_name, len(desired))
-    result.created = True
-    return result
-
-
-def _apply_changes(
-    playlist,
-    to_add: Sequence[int],
-    to_remove: Sequence[int],
-    current_keys: Sequence[int],
-    current_by_key: dict[int, object],
-    episodes_by_key: dict[int, object],
-) -> None:
-    """Write the diff to the playlist, in place.
-
-    Default order is removeItems -> reload -> addItems -> reload. removeItems resolves
-    the playlistItemID from playlist.items(), a cache invalidated only by reload(), and
-    that resolution is reliable while the cache still predates the mutation.
-
-    The order is inverted in exactly one case: a total replacement, where everything
-    currently in the playlist goes out and something else comes in (what happens when
-    the user finishes several shows at once). Removing first would leave the playlist
-    transitorily empty, and it is not verified that the Plex server keeps a playlist
-    with zero items. The intermediate reload() is what makes the inversion safe.
-    """
-    replaces_everything = bool(to_remove) and set(to_remove) == set(current_keys)
-    add_first = replaces_everything and bool(to_add)
-
-    def add() -> None:
-        if not to_add:
-            return
-        playlist.addItems([episodes_by_key[key] for key in to_add])
-        playlist.reload()
-
-    def remove() -> None:
-        if not to_remove:
-            return
-        for key in to_remove:
-            try:
-                playlist.removeItems(current_by_key[key])
-            except NotFound:
-                # Idempotent no-op: the item is already gone, which is the desired state.
-                log.debug("item %s ja nao estava na playlist", key)
-        playlist.reload()
-
-    if add_first:
-        log.debug("substituicao total: addItems antes de removeItems")
-        add()
-        remove()
-    else:
-        remove()
-        add()
-
-
-def reconcile_playlist(
-    server: PlexServer,
-    cfg: Config,
-    desired: Sequence[EpisodeRef],
-    episodes_by_key: dict[int, object],
-    ctx: EmptyDesiredContext,
-) -> ReconcileResult:
-    """Converge the playlist on the desired set, in place.
-
-    The chain below is ordered and mutually exclusive: each branch ends the step.
-    Without that precedence, "empty desired set and no playlist" falls into two branches
-    at once and tries to delete a playlist that does not exist.
-
-    Never delete and recreate: recreating assigns a new ratingKey, and a playlist pinned
-    to the sidebar would break on every content change. addItems/removeItems operate on
-    the existing playlist and preserve the ratingKey.
-    """
-    result = ReconcileResult()
-    playlist = find_playlist(server, cfg.playlist_name)
-    guard_playlist(playlist, cfg.playlist_name)
-
-    desired_keys = [ref.rating_key for ref in desired]
-
-    if not desired_keys:
-        return _handle_empty_desired(cfg, playlist, ctx, result)
-
-    if playlist is None:
-        return _create_playlist(server, cfg, desired, episodes_by_key, result)
-
-    current_items = with_retries(
-        lambda: playlist.items(), f"leitura dos itens de {cfg.playlist_name}"
-    )
-    current_keys = [int(item.ratingKey) for item in current_items]
-    current_by_key = {int(item.ratingKey): item for item in current_items}
-
-    foreign = _foreign_items(current_items)
-    if foreign:
-        log.warning(
-            "a playlist %s tem %d itens que nao sao episodios — apropriada mas nunca apagada",
-            cfg.playlist_name,
-            len(foreign),
-        )
-
-    log.debug("conjunto desejado: %s", sorted(desired_keys))
-    log.debug("conjunto actual:   %s", sorted(current_keys))
-
-    to_add, to_remove = reconcile_plan(desired_keys, current_keys)
-
-    if not to_add and not to_remove:
-        log.info("sem alteracoes")
-        result.unchanged = True
-        result.playlist_size = len(current_keys)
-        return result
-
-    by_ref = {ref.rating_key: ref for ref in desired}
-    prefix = "[dry-run] " if cfg.dry_run else ""
-
-    for key in to_remove:
-        item = current_by_key[key]
-        label = f"{getattr(item, 'grandparentTitle', '?')} {getattr(item, 'seasonEpisode', '')}"
-        log.info("%s- %s", prefix, label.strip())
-    for key in to_add:
-        log.info("%s+ %s", prefix, by_ref[key])
-
-    # The counts are the effective ones, or the predicted ones under DRY_RUN.
-    result.added = len(to_add)
-    result.removed = len(to_remove)
-    result.playlist_size = len(current_keys) + len(to_add) - len(to_remove)
-
-    if not cfg.dry_run:
-        _apply_changes(playlist, to_add, to_remove, current_keys, current_by_key, episodes_by_key)
-
-    return result
+def remove_from_watchlist(account: MyPlexAccount, items: Sequence) -> None:
+    """Take shows out. Removing one that is already gone raises BadRequest, and that too
+    means the desired state already holds."""
+    for item in items:
+        try:
+            with_retries(lambda i=item: account.removeFromWatchlist(i), f"removing {item.title}")
+        except BadRequest as exc:
+            log.debug("%s was already off the watchlist: %s", item.title, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -1057,7 +629,7 @@ def notify(cfg: Config, kind: str, message: str) -> bool:
         "level": "error",
         "kind": kind,
         "message": message,
-        "host": "plex-pendentes",
+        "host": "plex-watchlist-maintainer",
     }
     for attempt in range(1, WEBHOOK_MAX_ATTEMPTS + 1):
         try:
@@ -1066,7 +638,7 @@ def notify(cfg: Config, kind: str, message: str) -> bool:
             )
         except requests.RequestException as exc:
             log.warning(
-                "falha ao enviar a notificacao (tentativa %d/%d): %s",
+                "failed to send the notification (attempt %d/%d): %s",
                 attempt,
                 WEBHOOK_MAX_ATTEMPTS,
                 exc,
@@ -1075,7 +647,7 @@ def notify(cfg: Config, kind: str, message: str) -> bool:
         if 200 <= response.status_code < 300:
             return True
         log.warning(
-            "o webhook respondeu %d (tentativa %d/%d)",
+            "the webhook answered %d (attempt %d/%d)",
             response.status_code,
             attempt,
             WEBHOOK_MAX_ATTEMPTS,
@@ -1093,43 +665,45 @@ class Summary:
     watchlist: int = 0
     matched: int = 0
     pending: int = 0
-    playlist: int = 0
+    tracked: int = 0
     added: int = 0
     removed: int = 0
+    dropped: int = 0
     duration: float = 0.0
 
     def line(self) -> str:
         return (
-            f"resumo: watchlist={self.watchlist} emparelhadas={self.matched} "
-            f"pendentes={self.pending} playlist={self.playlist} "
-            f"+{self.added} -{self.removed} duracao={self.duration:.1f}s"
+            f"summary: watchlist={self.watchlist} matched={self.matched} "
+            f"pending={self.pending} tracked={self.tracked} "
+            f"+{self.added} -{self.removed} dropped={self.dropped} "
+            f"duration={self.duration:.1f}s"
         )
 
 
 def failure_line(reason: str, duration: float, attempts: int | None = None) -> str:
     """The canonical summary line for an iteration that did not complete.
 
-    Same `resumo:` prefix as the successful one, so a single grep still follows months of
-    history, and a stable slug in `motivo` so the grep can be narrowed.
+    Same `summary:` prefix as the successful one, so a single grep still follows months of
+    history, and a stable slug in `reason` so the grep can be narrowed.
     """
-    parts = [f"resumo: estado=falha motivo={reason}"]
+    parts = [f"summary: state=failed reason={reason}"]
     if attempts is not None:
-        parts.append(f"tentativas={attempts}")
-    parts.append(f"duracao={duration:.1f}s")
+        parts.append(f"attempts={attempts}")
+    parts.append(f"duration={duration:.1f}s")
     return " ".join(parts)
 
 
 def auth_wait_line(remaining_seconds: int) -> str:
     """Sign of life during the authentication backoff. Without it there are six silent
     hours, and a silent container is indistinguishable from a dead one."""
-    return f"resumo: estado=espera-auth restante={remaining_seconds / 3600:.0f}h"
+    return f"summary: state=auth-wait remaining={remaining_seconds / 3600:.0f}h"
 
 
 @dataclass
 class LoopState:
     """The only things that survive between iterations, and none of them is a domain
     object: a Show carried over would have viewCount frozen at fetch time and the
-    playlist would stop reacting to what the user watched."""
+    watchlist would stop reacting to what the user watched."""
 
     first_iteration: bool = True
     #: Consecutive iterations with an empty desired set, for the deletion gate.
@@ -1139,138 +713,166 @@ class LoopState:
     suspicious_watchlist: int = 0
     #: Whether the single authentication notification has already been delivered (2xx).
     auth_notified: bool = False
+    #: Watermark for the watch check: nothing viewed at or before this instant triggers a
+    #: pass. Not a domain object — a bare timestamp cannot go stale the way a Show's
+    #: viewCount does, which is what the no-carry-over rule exists to prevent.
+    last_view: datetime | None = None
 
 
-def _evaluate_show(cfg: Config, server: PlexServer, item, show, method: str) -> EpisodeRef | None:
-    """Choose this show's episode and write its DEBUG line.
+def _judge_shows(
+    cfg: Config, server: PlexServer, section_ids: set[int], wanted: dict[str, str]
+) -> tuple[dict[str, bool | None], dict[str, object], int]:
+    """For every guid we care about, does its show still have something to watch?
 
-    The exclusion reason is the single most useful DEBUG field: without it, "my show is
-    missing" means reading code.
+    Returns (verdict per guid, the plexapi object per guid, how many failed to be read).
+    A guid that cannot be judged maps to None, and None never causes a write.
     """
-    del server
-    on_deck, watched, unwatched = episode_state(show)
-    episode = choose_episode(on_deck, watched, unwatched, cfg.include_specials)
+    verdicts: dict[str, bool | None] = {}
+    objects: dict[str, object] = {}
+    failures = 0
 
-    log.debug(
-        "%s | guid=%s | emparelhamento=%s | librarySectionID=%s | ratingKey=%s | "
-        "episodios=%s | nao vistos=%s | mais alto visto=%s | escolhido=%s%s",
-        item.title,
-        item.guid,
-        method,
-        getattr(show, "librarySectionID", "?"),
-        show.ratingKey,
-        len(watched) + len(unwatched),
-        len(unwatched),
-        highest_watched(watched, cfg.include_specials),
-        episode.code if episode else "nenhum",
-        ""
-        if episode
-        else f" | motivo={exclusion_reason(on_deck, watched, unwatched, cfg.include_specials)}",
-    )
-    if episode is None:
-        return None
-    return episode
+    for guid, title in wanted.items():
+        try:
+            show, method = match_show(server, _GuidOnly(guid, title), section_ids)
+        except IterationFailed:
+            failures += 1
+            verdicts[guid] = None
+            log.debug("%s: read failed, no verdict", title)
+            continue
+
+        if show is None:
+            verdicts[guid] = None
+            log.debug("%s: not in the library, no verdict", title)
+            continue
+
+        objects[guid] = show
+        try:
+            verdicts[guid] = show_has_pending(show, cfg.include_specials)
+        except IterationFailed:
+            failures += 1
+            verdicts[guid] = None
+            continue
+
+        log.debug(
+            "%s | guid=%s | matched=%s | ratingKey=%s | episodes=%s | watched=%s | %s",
+            title,
+            guid,
+            method,
+            show.ratingKey,
+            getattr(show, "leafCount", "?"),
+            getattr(show, "viewedLeafCount", "?"),
+            "something to watch" if verdicts[guid] else "all watched",
+        )
+
+    return verdicts, objects, failures
+
+
+class _GuidOnly:
+    """The shape match_show needs, for a guid remembered in the state whose Discover
+    object we no longer hold."""
+
+    def __init__(self, guid: str, title: str) -> None:
+        self.guid = guid
+        self.title = title
+        self.type = "show"
 
 
 def run_once(cfg: Config, state: LoopState) -> Summary:
+    """One pass: read the watchlist, judge every tracked show, converge the watchlist.
+
+    The watchlist is the output. Shows with nothing left to watch come out; shows that
+    gained something go back in; shows the user removed by hand are forgotten.
+    """
     started = time.monotonic()
     summary = Summary()
+
+    tracked = sync.load_state(cfg.state_path)
 
     account, server = connect(cfg)
     sections = resolve_sections(server, cfg.tv_libraries)
     section_ids = {section.key for section in sections}
     if state.first_iteration:
         log.info(
-            "servidor: %s | bibliotecas: %s",
+            "server: %s | libraries: %s | state: %s (%d shows tracked)",
             server.friendlyName,
             ", ".join(section.title for section in sections),
+            cfg.state_path,
+            len(tracked),
         )
 
-    watchlist = read_watchlist(account)
+    items = read_watchlist(account)
+    watchlist = {item.guid: item.title for item in items}
+    by_guid: dict[str, object] = {item.guid: item for item in items}
     summary.watchlist = len(watchlist)
-    # The server answered, so an empty watchlist here is either genuine or a silent
-    # Discover failure. The heuristic in the loop tells them apart over time.
-    state.suspicious_watchlist = state.suspicious_watchlist + 1 if not watchlist else 0
 
-    chosen: list[EpisodeRef] = []
-    episodes_by_key: dict[int, object] = {}
-    unmatched: list[str] = []
-    failures = 0
+    # Everything worth a verdict: what is in the watchlist now, plus what the script took
+    # out earlier and might have to put back.
+    wanted = dict(watchlist)
+    for guid, show in tracked.items():
+        if guid not in wanted and show.status == sync.STATUS_SCRIPT_REMOVED:
+            wanted[guid] = show.title
 
-    for item in watchlist:
-        try:
-            show, method = match_show(server, item, section_ids)
-            if show is None:
-                unmatched.append(item.title)
-                log.info("%s ainda nao esta na biblioteca — ignorada", item.title)
-                log.debug("%s | guid=%s | emparelhamento=nenhum", item.title, item.guid)
-                continue
-            summary.matched += 1
+    verdicts, objects, failures = _judge_shows(cfg, server, section_ids, wanted)
+    summary.matched = sum(1 for v in verdicts.values() if v is not None)
+    summary.pending = sum(1 for v in verdicts.values() if v)
 
-            episode = _evaluate_show(cfg, server, item, show, method)
-            if episode is None:
-                continue
+    if failures:
+        raise PartialIterationError(failures)
 
-            summary.pending += 1
-            chosen.append(episode)
-            if episode.rating_key not in episodes_by_key:
-                episodes_by_key[episode.rating_key] = _fetch_episode(show, episode)
-        except (Unauthorized, ConfigError):
-            raise
-        except Exception:  # noqa: BLE001 — one bad show marks the iteration partial
-            failures += 1
-            log.warning("falha ao avaliar %s — iteracao marcada como parcial", item.title)
-            log.debug("detalhe da falha em %s", item.title, exc_info=True)
+    plan = sync.plan_sync(watchlist, verdicts, tracked)
+
+    brake = sync.removal_brake_reason(plan, len(watchlist), cfg.max_removals_per_run)
+    if brake:
+        log.error("safety brake: %s", brake)
+        raise IterationFailed(brake, reason="removal-brake")
 
     if state.first_iteration:
         log.info(
-            "diagnostico de arranque: %d series na watchlist, %d emparelhadas, %d nao emparelhadas",
+            "startup diagnostics: %d on the watchlist, %d matched, %d with something to "
+            "watch, %d tracked in the state file",
             summary.watchlist,
             summary.matched,
-            len(unmatched),
+            summary.pending,
+            len(tracked),
         )
-    if summary.watchlist > 0 and summary.matched == 0:
-        log.warning(
-            "zero series emparelhadas de %d. Causa provavel: a biblioteca nao usa o "
-            "agente Plex TV Series — com agentes antigos ou de terceiros a watchlist "
-            "nao suporta conteudo do servidor. Confirmar com o administrador. "
-            "A playlist nao vai ser tocada.",
-            summary.watchlist,
+        if summary.watchlist and not summary.matched:
+            log.warning(
+                "zero shows matched out of %d. Likely cause: the library does not use the "
+                "Plex TV Series agent. Nothing will be written.",
+                summary.watchlist,
+            )
+
+    prefix = "[dry-run] " if cfg.dry_run else ""
+    for guid in plan.to_remove:
+        log.info("%s- %s (all watched)", prefix, watchlist.get(guid, guid))
+    for guid in plan.to_readd:
+        log.info("%s+ %s (has episodes again)", prefix, tracked[guid].title)
+    for guid in plan.abandoned:
+        log.info("%s~ %s removed by hand — will not come back", prefix, tracked[guid].title)
+
+    if plan.is_empty:
+        log.info("no changes")
+
+    if not cfg.dry_run:
+        if plan.to_remove:
+            remove_from_watchlist(account, [by_guid[g] for g in plan.to_remove if g in by_guid])
+        if plan.to_readd:
+            add_to_watchlist(account, [objects[g] for g in plan.to_readd if g in objects])
+        tracked = sync.apply_plan(
+            tracked, plan, watchlist, {g: s.title for g, s in tracked.items()}, _today()
         )
+        sync.save_state(cfg.state_path, tracked)
 
-    if failures:
-        # A read failure must never destroy output: the show that failed is simply
-        # missing from the desired set, and comparing sets would remove its episode.
-        log.warning(
-            "iteracao parcial: %d serie(s) falharam — reconciliacao abortada, playlist intacta",
-            failures,
-        )
-        raise PartialIterationError(failures)
-
-    warn_about_missing_air_dates(chosen, cfg.order)
-    desired = sort_episodes(chosen, cfg.order)
-    state.consecutive_empty = state.consecutive_empty + 1 if not desired else 0
-
-    result = reconcile_playlist(
-        server,
-        cfg,
-        desired,
-        episodes_by_key,
-        EmptyDesiredContext(
-            watchlist_count=summary.watchlist,
-            matched=summary.matched,
-            consecutive_empty=state.consecutive_empty,
-        ),
-    )
-    summary.playlist = result.playlist_size
-    summary.added = result.added
-    summary.removed = result.removed
+    summary.added = len(plan.to_readd)
+    summary.removed = len(plan.to_remove)
+    summary.dropped = len(plan.abandoned)
+    summary.tracked = len(tracked)
     summary.duration = time.monotonic() - started
 
     budget = slow_iteration_budget(summary.matched)
     if summary.duration > budget:
         log.warning(
-            "iteracao lenta: %.1fs para %d series (orcamento %.0fs)",
+            "slow iteration: %.1fs for %d shows (budget %.0fs)",
             summary.duration,
             summary.matched,
             budget,
@@ -1279,12 +881,8 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     return summary
 
 
-def _fetch_episode(show, ref: EpisodeRef):
-    """The plexapi object for the chosen episode, needed for addItems/create."""
-    return with_retries(
-        lambda: show.episode(season=ref.season, episode=ref.episode),
-        f"leitura de {ref.show_title} {ref.code}",
-    )
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -1294,7 +892,7 @@ def _fetch_episode(show, ref: EpisodeRef):
 
 def acquire_lock() -> object | None:
     """Guard against two concurrent runs. Redundant for a single loop, but a manual run
-    alongside the container would otherwise fight over the playlist.
+    alongside the container would otherwise fight over the watchlist.
 
     flock, never file existence and never a PID file: the kernel releases a flock when
     the process dies, however it dies, so killing the container mid-write leaves no
@@ -1324,7 +922,7 @@ def mark_success() -> None:
         with open(LAST_SUCCESS_PATH, "w") as handle:
             handle.write(datetime.now(UTC).isoformat())
     except OSError as exc:
-        log.warning("nao foi possivel escrever %s: %s", LAST_SUCCESS_PATH, exc)
+        log.warning("could not write %s: %s", LAST_SUCCESS_PATH, exc)
 
 
 #: Set by the signal handlers. As PID 1 in a container Python does not apply the default
@@ -1336,7 +934,7 @@ _stop = threading.Event()
 def _handle_signal(signum: int, frame: FrameType | None) -> None:
     del frame
     _stop.set()
-    log.info("sinal %s recebido — a terminar depois desta iteracao", signum)
+    log.info("signal %s received — stopping after this iteration", signum)
 
 
 def sleep_until_due(seconds: int, notice: Callable[[int], None] | None = None) -> None:
@@ -1359,6 +957,52 @@ def sleep_until_due(seconds: int, notice: Callable[[int], None] | None = None) -
             since_notice = 0
 
 
+def wait_for_next_pass(cfg: Config, state: LoopState) -> bool:
+    """Wait out INTERVAL_MINUTES, cutting the wait short if the account watches something.
+
+    Returns True when the wait ended early because of a new view, which is only used for
+    the log line — either way the caller runs the next pass.
+
+    The connection is opened once per wait window and dropped when it ends, so no Plex
+    object survives into the next iteration. Only the timestamp does.
+
+    Every failure here degrades to plain waiting. This is an optimisation on top of a
+    schedule that already works, so it must never be able to break the loop, and it never
+    feeds the authentication policy: a 401 on the watch check is the scheduled pass's
+    problem, and that pass classifies it properly.
+    """
+    try:
+        _, server = connect(cfg)
+    except Exception as exc:  # noqa: BLE001 — the wait must survive anything
+        log.warning("watch check unavailable (%s) — falling back to the plain wait", exc)
+        sleep_until_due(cfg.interval_seconds)
+        return False
+
+    if state.last_view is None:
+        state.last_view = datetime.now()
+
+    waited = 0
+    while waited < cfg.interval_seconds and not _stop.is_set():
+        chunk = min(cfg.poll_seconds, cfg.interval_seconds - waited)
+        sleep_until_due(chunk)
+        waited += chunk
+        if _stop.is_set():
+            return False
+
+        try:
+            viewed = newest_view(server, state.last_view)
+        except Exception as exc:  # noqa: BLE001 — a skipped check costs one minute
+            log.debug("watch check failed: %s", exc)
+            continue
+
+        if viewed is not None:
+            log.info("something was watched at %s — running the pass now", viewed.isoformat())
+            state.last_view = viewed
+            return True
+
+    return False
+
+
 def main() -> int:
     try:
         cfg = load_config(dict(os.environ))
@@ -1369,37 +1013,39 @@ def main() -> int:
             format="%(asctime)s %(levelname)-5s [" + LOGGER_NAME + "] %(message)s",
             datefmt="%Y-%m-%dT%H:%M:%SZ",
         )
-        logging.getLogger(LOGGER_NAME).error("configuracao invalida: %s", exc)
+        logging.getLogger(LOGGER_NAME).error("invalid configuration: %s", exc)
         return EXIT_CONFIG_ERROR
 
     setup_logging(cfg.log_level, cfg.token)
 
     import plexapi
 
-    # Every value of §7 already normalised: it is the only way for the user to see that
-    # DRY_RUN=falso was rejected instead of silently interpreted.
+    # Every configuration value, already normalised: it is the only way for the user to
+    # see that DRY_RUN=nope was rejected instead of silently interpreted.
     log.info(
-        "arranque: versao %s | plexapi %s | servidor %r | baseurl %s | playlist %r | "
-        "bibliotecas %s | intervalo %d min | include_specials %s | ordem %s | "
-        "dry_run %s | log_level %s | webhook %s | token presente (%d caracteres)",
+        "startup: version %s | plexapi %s | server %r | baseurl %s | state %s | "
+        "max_removals %d | libraries %s | interval %d min | poll %d min | "
+        "include_specials %s | dry_run %s | log_level %s | webhook %s | "
+        "token present (%d characters)",
         VERSION,
         plexapi.VERSION,
         cfg.server_name,
-        cfg.baseurl or "(ligacao resolvida pela conta)",
-        cfg.playlist_name,
-        ", ".join(cfg.tv_libraries) or "autodetetar",
+        cfg.baseurl or "(resolved through the account)",
+        cfg.state_path,
+        cfg.max_removals_per_run,
+        ", ".join(cfg.tv_libraries) or "autodetect",
         cfg.interval_seconds // 60,
+        cfg.poll_seconds // 60,
         cfg.include_specials,
-        cfg.order,
         cfg.dry_run,
         cfg.log_level,
-        "configurado" if cfg.notify_webhook_url else "nao configurado",
+        "configured" if cfg.notify_webhook_url else "not configured",
         len(cfg.token),
     )
 
     lock = acquire_lock()
     if lock is None:
-        log.info("outra execucao em curso, a sair")
+        log.info("another run is in progress, exiting")
         return 0
 
     signal.signal(signal.SIGTERM, _handle_signal)
@@ -1409,6 +1055,10 @@ def main() -> int:
 
     while not _stop.is_set():
         started = time.monotonic()
+        # Taken before the pass, not after: a 41 s pass is long enough to finish an
+        # episode in the middle of, and that view has to count. The cost of the watermark
+        # being slightly early is one extra pass, which is the cheap direction to err in.
+        pass_started = datetime.now()
         auth_wait = False
 
         try:
@@ -1420,39 +1070,43 @@ def main() -> int:
         except ConfigError as exc:
             # The only case where terminating is right: nothing changes without human
             # intervention, and the container should be visibly stopped.
-            log.error("configuracao invalida: %s", exc)
+            log.error("invalid configuration: %s", exc)
             if exc.reason is not None:
                 log.info("%s", failure_line(exc.reason, time.monotonic() - started))
-            notify(cfg, "config", f"Configuracao invalida: {exc}")
+            notify(cfg, "config", f"Invalid configuration: {exc}")
             return EXIT_CONFIG_ERROR
 
         except Unauthorized as exc:
-            log.error("autenticacao falhada: %s — playlist intacta", exc)
-            _notify_auth_once(cfg, state, "auth", "Token invalido (401). Regenerar e reiniciar.")
+            log.error("authentication failed: %s — watchlist untouched", exc)
+            _notify_auth_once(cfg, state, "auth", "Invalid token (401). Regenerate it and restart.")
             auth_wait = True
 
         except IterationFailed as exc:
-            log.warning("%s — playlist intacta, nova tentativa na proxima iteracao", exc)
+            log.warning("%s — watchlist untouched, retrying on the next iteration", exc)
             log.info("%s", failure_line(exc.reason, time.monotonic() - started, exc.attempts))
-            if exc.reason == "watchlist-inacessivel":
+            if exc.reason == "watchlist-unreachable":
                 # The server answered before the watchlist read was attempted, so this
                 # counts towards the authentication suspicion heuristic.
                 state.suspicious_watchlist += 1
 
         except Exception:  # noqa: BLE001 — the loop must never die on one show's bug
-            log.error("excecao inesperada", exc_info=True)
-            log.info("%s", failure_line("excecao-inesperada", time.monotonic() - started))
+            log.error("unexpected exception", exc_info=True)
+            log.info("%s", failure_line("unexpected-exception", time.monotonic() - started))
 
         if not auth_wait and state.suspicious_watchlist >= AUTH_SUSPICION_ITERATIONS:
             auth_wait = _escalate_auth_suspicion(cfg, state)
 
         state.first_iteration = False
+        # Advanced whatever the pass did. Leaving it behind after a failure would make
+        # the watch check fire again a minute later on the same view, and a server that
+        # is failing would then be retried every minute instead of every interval.
+        state.last_view = pass_started
         if _stop.is_set():
             break
 
         if auth_wait:
             log.error(
-                "a aguardar %d horas antes de tentar de novo — playlist intacta",
+                "waiting %d hours before trying again — watchlist untouched",
                 AUTH_BACKOFF_SECONDS // 3600,
             )
             log.info("%s", auth_wait_line(AUTH_BACKOFF_SECONDS))
@@ -1461,7 +1115,7 @@ def main() -> int:
                 notice=lambda remaining: log.info("%s", auth_wait_line(remaining)),
             )
         else:
-            sleep_until_due(cfg.interval_seconds)
+            wait_for_next_pass(cfg, state)
 
     return 0
 
@@ -1488,16 +1142,16 @@ def _escalate_auth_suspicion(cfg: Config, state: LoopState) -> bool:
     server reachable are enough to say so out loud.
     """
     log.error(
-        "suspeita de autenticacao: %d iteracoes consecutivas sem conseguir ler a watchlist "
-        "com o servidor acessivel",
+        "suspected authentication problem: %d consecutive iterations could not read the "
+        "watchlist while the server was reachable",
         state.suspicious_watchlist,
     )
     _notify_auth_once(
         cfg,
         state,
-        "auth-suspeita",
-        "A watchlist falhou ou veio vazia em 3 iteracoes seguidas com o servidor "
-        "acessivel. Confirmar que PLEX_TOKEN e um token de conta e regenera-lo.",
+        "auth-suspected",
+        "The watchlist failed or came back empty on 3 consecutive iterations with the "
+        "server reachable. Check that PLEX_TOKEN is an account token and regenerate it.",
     )
     return True
 

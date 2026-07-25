@@ -42,3 +42,10 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Estado local (fora do Docker). No container vive no volume.
+data/
+
+# Backups da watchlist. Contêm a lista real de séries do utilizador (títulos e GUIDs)
+# e são dados pessoais: nunca entram no repositório.
+backups/

@@ -1,8 +1,8 @@
 services:
-  pendentes:
+  watchlist:
     build: .
-    image: plex-pendentes:1.0.0
-    container_name: plex-pendentes
+    image: plex-watchlist-maintainer:1.0.0
+    container_name: plex-watchlist-maintainer
 
     # The loop lives in the entrypoint, so the container is meant to stay up. The error
     # policy in main.py is what makes this safe: only a configuration error exits, so a
@@ -14,6 +14,13 @@ services:
     init: true
 
     env_file: .env
+
+    # The state file is not a cache. It records which shows the script took out of the
+    # watchlist, and that is the only thing that tells its own removals apart from the
+    # user pressing Remove. Losing it means shows stop coming back, so it lives on a
+    # named volume that survives rebuilds.
+    volumes:
+      - state:/data
 
     # The image already carries the healthcheck script; only start_period belongs here,
     # because it depends on how long the first iteration takes with this configuration.
@@ -30,3 +37,6 @@ services:
 
     security_opt:
       - no-new-privileges:true
+
+volumes:
+  state:

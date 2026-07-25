@@ -3,6 +3,11 @@
 *.env
 !.env.example
 
+# Personal data: the state file and the watchlist backups carry the user's real show
+# list. They belong on a volume, never in a layer of a published image.
+data/
+backups/
+
 # Not needed at runtime.
 .venv/
 venv/
