@@ -1,0 +1,17 @@
+# Runtime dependencies, pinned to exact versions.
+#
+# Never use ranges or "latest" here: the watchlist read goes through Plex's Discover
+# service, which is not publicly documented, and an unattended plexapi upgrade is the
+# most likely way for this script to break silently.
+#
+# Regenerate with: pip freeze (after installing and testing)
+
+PlexAPI==4.18.2
+
+# Transitive dependencies of PlexAPI, pinned so a rebuild is reproducible.
+# requests is also used directly for the notification webhook.
+requests==2.34.2
+certifi==2026.7.22
+charset-normalizer==3.4.9
+idna==3.18
+urllib3==2.7.0

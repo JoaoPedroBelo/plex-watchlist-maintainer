@@ -1,0 +1,44 @@
+# Segredos — o .env tem o PLEX_TOKEN, que é equivalente a uma password
+.env
+.env.*
+*.env
+!.env.example
+
+# Overrides locais do compose
+docker-compose.override.yml
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+
+# Ferramentas
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Logs (o script escreve só para stdout; isto é para artefactos locais)
+*.log
+
+# Cache de render de diagramas mermaid (extensão de editor)
+.mermaid/
+docs/**/.mermaid/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Editores
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

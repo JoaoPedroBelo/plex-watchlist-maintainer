@@ -1,0 +1,39 @@
+[project]
+name = "plex-pendentes"
+version = "1.0.0"
+description = "Mantém uma playlist no Plex com o próximo episódio por ver de cada série da watchlist"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "C4",   # comprehensions
+    "SIM",  # simplify
+    "RET",  # return
+    "T20",  # no print()
+]
+ignore = [
+    "B008",  # function call in default argument — not a pattern used here
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import the module under test after adjusting sys.path, and assert on private
+# helpers where that is the clearest thing to do.
+"tests/*" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"

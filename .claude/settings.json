@@ -1,0 +1,118 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(*)",
+      "Write(*)",
+      "Read(*)",
+      "Glob(*)",
+      "Grep(*)",
+      "WebFetch(domain:*)",
+      "WebSearch",
+      "Agent(*)",
+      "Bash(python3 *)",
+      "Bash(python *)",
+      "Bash(pip3 *)",
+      "Bash(pip *)",
+      "Bash(pytest*)",
+      "Bash(ruff *)",
+      "Bash(ls *)",
+      "Bash(pwd)",
+      "Bash(which *)",
+      "Bash(echo *)",
+      "Bash(mkdir *)",
+      "Bash(cp *)",
+      "Bash(mv *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(wc *)",
+      "Bash(diff *)",
+      "Bash(grep *)",
+      "Bash(cat *)",
+      "Bash(git status*)",
+      "Bash(git log*)",
+      "Bash(git diff*)",
+      "Bash(git branch*)",
+      "Bash(git show*)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(docker compose logs*)",
+      "Bash(docker compose ps*)",
+      "Bash(docker compose config*)"
+    ],
+    "ask": [
+      "Bash(rm *)",
+      "Bash(rmdir *)",
+      "Bash(git push *)",
+      "Bash(git reset *)",
+      "Bash(git checkout -- *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git rebase *)",
+      "Bash(docker compose up*)",
+      "Bash(docker compose down*)",
+      "Bash(docker compose restart*)",
+      "Bash(docker run*)",
+      "Bash(docker rm*)",
+      "Bash(chmod *)",
+      "Bash(kill *)",
+      "Bash(killall *)"
+    ],
+    "deny": [
+      "Bash(cat .env)",
+      "Bash(cat *.env)",
+      "Read(.env)",
+      "Bash(env)",
+      "Bash(printenv)",
+      "Bash(head *.env)",
+      "Bash(tail *.env)",
+      "Bash(grep * .env)",
+      "Bash(grep * *.env)",
+      "Read(*.env)"
+    ]
+  },
+  "respectGitignore": true,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/protect-files.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/token-guard.sh"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/format-on-edit.sh"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Lembretes pos-compactacao: (1) A Watchlist e somente-leitura: nunca escrever nela. (2) Nunca registar o PLEX_TOKEN nem elevar o logger plexapi acima de WARNING. (3) Reconciliar a playlist in loco com addItems/removeItems: nunca apagar e recriar. (4) Qualquer falha de leitura deixa a playlist como esta. (5) O loop so termina por erro de configuracao, com exit 4.'"
+          }
+        ]
+      }
+    ]
+  }
+}

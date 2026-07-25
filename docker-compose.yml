@@ -1,0 +1,32 @@
+services:
+  pendentes:
+    build: .
+    image: plex-pendentes:1.0.0
+    container_name: plex-pendentes
+
+    # The loop lives in the entrypoint, so the container is meant to stay up. The error
+    # policy in main.py is what makes this safe: only a configuration error exits, so a
+    # bad token cannot turn this into a restart loop.
+    restart: unless-stopped
+
+    # A real init as PID 1. main.py installs SIGTERM/SIGINT handlers, but the init also
+    # reaps anything the process leaves behind and keeps docker stop honest.
+    init: true
+
+    env_file: .env
+
+    # The image already carries the healthcheck script; only start_period belongs here,
+    # because it depends on how long the first iteration takes with this configuration.
+    # A missing /tmp/last_success during the start_period is not unhealthy.
+    healthcheck:
+      start_period: 10m
+
+    # Without a cap the logs grow until the disk does not fit them.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    security_opt:
+      - no-new-privileges:true

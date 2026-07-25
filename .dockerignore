@@ -1,0 +1,22 @@
+# Never let secrets into the build context.
+.env
+*.env
+!.env.example
+
+# Not needed at runtime.
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+tests/
+docs/
+.claude/
+.git/
+.gitignore
+README.md
+CLAUDE.md
+requirements-dev.txt
+pyproject.toml
+.DS_Store
