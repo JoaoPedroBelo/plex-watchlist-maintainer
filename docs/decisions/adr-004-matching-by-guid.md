@@ -1,103 +1,100 @@
-# ADR-004: Emparelhamento Watchlist ↔ Biblioteca por GUID
+# ADR-004: Matching Watchlist ↔ Library by GUID
 
-## Estado
+## Status
 
-Aceite
+Accepted.
 
-## Contexto
+## Context
 
-Os itens devolvidos por `account.watchlist()` vivem no serviço *Discover* da Plex e têm identidade
-global (`plex://show/...`). O `ratingKey` de um item da biblioteca é local ao servidor e não tem
-relação nenhuma com essa identidade. Para escolher o próximo episódio e para escrever na playlist é
-preciso o objecto **local**, logo é preciso mapear.
+Items returned by `account.watchlist()` live in Plex's *Discover* service and carry a global identity
+(`plex://show/...`). A library item's `ratingKey` is local to the server and has no relationship to
+that identity. To ask whether a show still has anything to watch, the **local** object is needed — so
+the two have to be mapped.
 
-O mapeamento tem de ser **exacto**. Meter a série errada na playlist é pior do que não meter
-nenhuma: o utilizador perde a confiança na lista e a lista deixa de ter utilidade.
+The mapping has to be **exact**. Judging the wrong show is worse than judging none: it removes a
+watchlist entry because of episodes somebody else watched, and there is no undo.
 
-As alternativas consideradas foram:
+Alternatives considered:
 
-- **Emparelhamento por título e ano**: rejeitada, e explicitamente proibida. Título e ano são
-  difusos (traduções, subtítulos, remakes, `titleSort` diferente) e podem devolver a série errada. O
-  argumento decisivo é que os casos em que o título seria necessário são precisamente aqueles em que
-  a biblioteca usa um agente de metadados antigo ou de terceiros — e nesses a Watchlist não traz
-  conteúdo do servidor de qualquer modo. É um fallback para um cenário impossível.
-- **Descarregar a biblioteca inteira e comparar em memória**: rejeitada. Faz trabalho O(biblioteca)
-  para responder a O(watchlist) perguntas, e o `plexapi` oferece um filtro *server-side* para isto.
-  Não é aceitável descarregar a biblioteca a cada iteração num script que corre indefinidamente.
-- **`LibrarySection.getGuid(guid)`**, que já é restrito à secção: considerada e rejeitada como via
-  principal. Internamente chama `self.search(guid=guid)`, mas levanta `NotFound` em vez de devolver
-  lista vazia e, para guids que não são `plex://`, faz duas chamadas extra por secção. Obriga a um
-  ciclo por secção com tratamento de excepções onde uma consulta única basta.
-- **Consulta por GUID em `plex.library.search()`, com filtro posterior por secção**: escolhida. É o
-  método documentado pelo próprio `plexapi`: a docstring de `watchlist()` diz que os objectos
-  devolvidos vêm dos metadados online da Plex e que, para obter o item correspondente num servidor,
-  se deve procurar pelo guid, com o exemplo `plex.library.search(guid=item.guid, libtype=item.type)`.
+- **Matching by title and year**: rejected, and explicitly forbidden. Titles and years are fuzzy
+  (translations, subtitles, remakes, a different `titleSort`) and can return the wrong show. The
+  decisive argument is that the cases where a title fallback would be needed are precisely those where
+  the library uses a legacy or third-party metadata agent — and in those the watchlist does not bring
+  server content at all. It is a fallback for an impossible scenario.
+- **Downloading the whole library and comparing in memory**: rejected. It does O(library) work to
+  answer O(watchlist) questions, and `plexapi` offers a server-side filter for exactly this.
+  Downloading the library on every pass of an indefinitely running script is not acceptable.
+- **`LibrarySection.getGuid(guid)`**, which is already restricted to one section: considered and
+  rejected as the primary route. Internally it calls `self.search(guid=guid)`, but raises `NotFound`
+  instead of returning an empty list, and for guids that are not `plex://` it makes two extra calls per
+  section. It forces a loop over sections with exception handling where a single query suffices.
+- **A GUID query through `plex.library.search()`, filtered by section afterwards**: chosen. It is the
+  method `plexapi` documents itself: the `watchlist()` docstring says the returned objects come from
+  Plex's online metadata and that, to get the corresponding item on a server, you should search by
+  guid — with the example `plex.library.search(guid=item.guid, libtype=item.type)`.
 
-Há um detalhe que a spec original não tratava: `Library.search()` constrói `/library/all`, que é
-**global ao servidor** e percorre todas as secções. Isso colide com o requisito de restringir a
-procura às bibliotecas configuradas em `TV_LIBRARY`. Se a mesma série existir em duas bibliotecas e
-só uma estiver configurada, pode vir a errada.
+One detail the original specification did not handle: `Library.search()` builds `/library/all`, which
+is **global to the server** and walks every section. That collides with restricting the search to the
+libraries configured in `TV_LIBRARY`. If the same show exists in two libraries and only one is
+configured, the wrong one can come back.
 
-## Decisão
+## Decision
 
-O emparelhamento é feito por **consulta *server-side* por GUID**, com filtro posterior por secção.
+Matching is done with a **server-side GUID query**, filtered by section afterwards.
 
-- Chamada canónica: `plex.library.search(guid=item.guid, libtype=item.type)`.
-- Os resultados são filtrados por `r.librarySectionID in section_ids`, onde `section_ids` é o
-  conjunto de `LibrarySection.key` das secções configuradas. É o mesmo idioma que o `plexapi` usa
-  internamente em `LibrarySection._validateItems` para validar a pertença de um item a uma secção.
-- `TV_LIBRARY` aceita uma **lista separada por vírgulas** (por exemplo `"TV Shows,Anime"`, para quem
-  tem anime numa biblioteca separada); os nomes são comparados sem sensibilidade a maiúsculas e com
-  os espaços cortados. Se `TV_LIBRARY` não estiver definido, autodetectam-se todas as secções de
-  tipo `show`.
-- Um nome inexistente na lista é **erro de configuração** (ERROR, notificar, código de saída 4): é um
-  erro de escrita do utilizador e tem de ser visível. Zero secções de tipo `show` na autodetecção é
-  igualmente erro de configuração. Ambos só são classificados como tal **depois** de a ligação ao
-  servidor ter tido sucesso — servidor inacessível é transitório e nunca gera código 4. Ver
+- The canonical call: `plex.library.search(guid=item.guid, libtype=item.type)`.
+- Results are filtered by `librarySectionID in section_ids`, where `section_ids` is the set of
+  `LibrarySection.key` values of the configured sections. That is the same idiom `plexapi` uses
+  internally in `LibrarySection._validateItems` to check that an item belongs to a section.
+- `TV_LIBRARY` accepts a **comma-separated list** (for example `"TV Shows,Anime"`, for anyone keeping
+  anime in a separate library); names are compared trimmed and case-insensitively. When it is not set,
+  every section of type `show` is autodetected.
+- A name that does not exist is a **configuration error** (ERROR, notify, exit code 4): it is a typo
+  and it has to be visible. Zero sections of type `show` during autodetection is equally a
+  configuration error. Both are only classified as such **after** the connection to the server
+  succeeded — an unreachable server is transient and never produces exit code 4. See
   [ADR-007](./adr-007-error-policy.md).
-- Se mais do que um item da biblioteca casar com o mesmo GUID (duplicados reais, na mesma secção ou
-  em secções diferentes), escolher o que tem **mais episódios** e registar WARNING com os
-  `ratingKey` e a secção de cada candidato.
-- Séries que não emparelham (ainda não estão no servidor) são normais: log INFO, nunca ERROR. Em
-  DEBUG registam-se por série o título, o GUID, o método de emparelhamento, o `ratingKey` encontrado
-  e o motivo da exclusão quando não entram.
-- Se **nenhuma** série emparelhar e a Watchlist não estiver vazia, emitir WARNING explícito a
-  apontar para a causa provável (a biblioteca não usa o agente `Plex TV Series`) e **não tocar na
-  playlist** — o sintoma sem este aviso seria uma playlist apagada sem erro nenhum.
-- O **fallback por IDs externos** (`tmdb://`, `tvdb://`, `imdb://`) fica **fora do âmbito da v1**.
-  Continua a ser a extensão natural se aparecer um caso real, mas na v1 seria um caminho quase morto
-  e não testado: os itens vindos do *Discover* têm metadados parciais e `item.guids` costuma vir
-  vazio até `item.reload()`, pelo que o fallback aparentaria "não há IDs externos" e nunca
-  dispararia; e `search(guid="tmdb://123")` não é o mesmo filtro *server-side* que
-  `search(guid="plex://show/...")`, logo copiar a chamada primária não funciona. Se voltar ao âmbito,
-  tem de trazer chamada concreta, validação contra os `guids` do item local e critério de aceitação
-  próprio.
+- If more than one library item matches the same GUID (genuine duplicates, in the same section or in
+  different ones), pick the one with **more episodes**. This is normal on servers keeping separate HD,
+  4K and Remux libraries, so it is logged at DEBUG — with one exception: if the copy picked has **less**
+  watch progress than another candidate, that is a WARNING, because only then can the choice change the
+  verdict and remove a show the user has not finished.
+- Shows that do not match (not on the server yet) are normal: they get **no verdict**, and no verdict
+  never causes a write. At DEBUG each show logs its title, GUID, match method and `ratingKey`.
+- If **no** show matches and the watchlist is not empty, emit an explicit WARNING pointing at the likely
+  cause (the library does not use the `Plex TV Series` agent) and write nothing. Without that warning
+  the symptom would be a script that silently does nothing.
+- **Fallback by external ids** (`tmdb://`, `tvdb://`, `imdb://`) is **out of scope**. It remains the
+  natural extension if a real case appears, but it would be an almost dead, untested path: items from
+  *Discover* have partial metadata and `item.guids` is usually empty until `item.reload()`, so the
+  fallback would appear to find "no external ids" and never fire; and `search(guid="tmdb://123")` is not
+  the same server-side filter as `search(guid="plex://show/...")`, so copying the primary call does not
+  work. If it comes back into scope it needs a concrete call, validation against the local item's
+  `guids`, and its own test.
 
-Este emparelhamento é fiável por construção porque o pré-requisito 3 da spec exige o agente
-`Plex TV Series`, e é esse agente que faz com que os itens locais partilhem o GUID global do
-*Discover*.
+This matching is reliable by construction because the project requires the `Plex TV Series` agent, and
+it is that agent which makes local items share the global *Discover* GUID.
 
-## Consequências
+## Consequences
 
-**Positivas:**
+**Positive:**
 
-- O emparelhamento é exacto: ou é a mesma série, ou não emparelha. Nunca é a série errada.
-- Uma consulta *server-side* por série da Watchlist, sem descarregar a biblioteca.
-- O filtro por `librarySectionID` fecha a única fuga de âmbito da chamada documentada, sem abdicar
-  dela.
-- Séries ausentes do servidor degradam de forma limpa (INFO), e o caso patológico "zero
-  emparelhadas" tem um aviso que aponta directamente para a causa.
-- Suporta bibliotecas múltiplas sem código adicional, o que resolve o caso real do anime separado.
+- Matching is exact: either it is the same show, or it does not match. It is never the wrong show.
+- One server-side query per show, without downloading the library.
+- The `librarySectionID` filter closes the only scope leak in the documented call, without giving it up.
+- Shows absent from the server degrade cleanly, and the pathological "nothing matched" case has a
+  warning that points straight at the cause.
+- Multiple libraries are supported with no extra code, which solves the real separate-anime case.
 
-**Negativas:**
+**Negative:**
 
-- Depende do agente `Plex TV Series` na biblioteca, que é uma configuração do **admin** do servidor e
-  está fora do controlo do utilizador. Sem ele, o script não tem nada para fazer.
-- `/library/all` é descrito na própria docstring do `plexapi` como "untested but seems to work" —
-  estamos a usar um caminho que a biblioteca recomenda evitar em favor da procura por secção, e a
-  mitigar com um filtro nosso.
-- Sem fallback por IDs externos, uma série cujo item local tenha um GUID diferente (biblioteca
-  migrada de agente, correspondência manual mal feita) simplesmente não aparece, e o utilizador só
-  descobre o motivo em `LOG_LEVEL=DEBUG`.
-- O número de chamadas cresce linearmente com o tamanho da Watchlist a cada iteração, porque não há
-  cache de emparelhamentos ([ADR-002](./adr-002-stateless-script.md)).
+- It depends on the `Plex TV Series` agent, which is a setting owned by the server **admin** and outside
+  the user's control. Without it, the script has nothing to work with.
+- `/library/all` is described in `plexapi`'s own docstring as "untested but seems to work" — this uses a
+  path the library suggests avoiding in favour of per-section search, mitigated with a filter of our own.
+- With no external-id fallback, a show whose local item carries a different GUID (a library migrated
+  between agents, a bad manual match) simply never matches, and the user only finds out why with
+  `LOG_LEVEL=DEBUG`.
+- The number of calls grows linearly with the number of tracked shows on every pass, because matches are
+  not cached. Measured on a 177-show state: 289 requests and about 41 seconds. That cost is what makes
+  the between-passes watch check worth having — see [ADR-009](./adr-009-watch-check.md).

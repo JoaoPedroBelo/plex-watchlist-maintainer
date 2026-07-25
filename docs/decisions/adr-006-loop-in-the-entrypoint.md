@@ -1,98 +1,89 @@
-# ADR-006: Loop no Entrypoint em Vez de Cron
+# ADR-006: A Loop in the Entrypoint Instead of Cron
 
-## Estado
+## Status
 
-Aceite
+Accepted. Extended by [ADR-009](./adr-009-watch-check.md), which makes the wait between passes active
+rather than a plain sleep.
 
-## Contexto
+## Context
 
-O script tem de correr periodicamente — por omissão a cada 6 horas (`INTERVAL_MINUTES=360`). Há
-várias formas de agendar isso num sistema com Docker, e a escolha determina quantas peças existem
-para falhar e onde vão os logs.
+The script has to run periodically — by default every 6 hours (`INTERVAL_MINUTES=360`). There are
+several ways to schedule that on a system with Docker, and the choice determines how many pieces there
+are to fail and where the logs go.
 
-As alternativas consideradas foram:
+Alternatives considered:
 
-- **`cron` dentro do container**: rejeitada. Obriga a um segundo processo (`crond`) e normalmente a
-  um supervisor para o manter vivo, o que é exactamente a complexidade que uma imagem `slim` deveria
-  evitar. O `cron` não herda o ambiente do container, pelo que as variáveis de ambiente têm de ser
-  reexportadas para um ficheiro; o stdout de uma tarefa `cron` não é o stdout do PID 1, pelo que
-  `docker logs` deixa de ser a interface de observabilidade (spec §10 exige que seja); e a
-  granularidade de minutos não se casa bem com um intervalo configurável por variável de ambiente.
-- **`systemd` timer no host**: rejeitada. O container deixaria de ser a unidade de *deployment*:
-  passaria a haver ficheiros de unidade fora do repositório, com dependência da distribuição do host
-  e sem `docker compose` a descrever o sistema todo. Também não é aplicável dentro do container.
-- **`cron` do host a invocar `docker run`**: rejeitada. Cada execução cria e destrói um container, o
-  que multiplica o custo de arranque, dispersa os logs por containers efémeros e perde
-  `restart: unless-stopped` como mecanismo de resiliência. Obrigaria ainda a passar segredos na linha
-  de comando ou a manter um `--env-file` fora do compose.
-- **Loop no próprio processo do entrypoint**: escolhida. Menos peças, menos a falhar.
+- **`cron` inside the container**: rejected. It requires a second process (`crond`) and usually a
+  supervisor to keep it alive, which is exactly the complexity a `slim` image should avoid. `cron` does
+  not inherit the container's environment, so the variables have to be re-exported to a file; a `cron`
+  job's stdout is not PID 1's stdout, so `docker logs` stops being the observability interface; and
+  minute granularity does not sit well with an interval configured by environment variable.
+- **A `systemd` timer on the host**: rejected. The container would stop being the unit of deployment:
+  there would be unit files outside the repository, dependent on the host distribution, with no
+  `docker compose` describing the whole system. It also does not apply inside the container.
+- **Host `cron` invoking `docker run`**: rejected. Every run creates and destroys a container, which
+  multiplies startup cost, scatters the logs across ephemeral containers, and loses
+  `restart: unless-stopped` as a resilience mechanism. It would also mean passing secrets on the command
+  line or keeping an `--env-file` outside the compose file.
+- **A loop in the entrypoint process itself**: chosen. Fewer pieces, fewer things to fail.
 
-O loop persistente tem, no entanto, duas consequências que a spec original não tratava. A primeira é
-que `restart: unless-stopped` transforma qualquer terminação em erro num **ciclo de reinícios**: com
-um token inválido, o container reiniciaria de segundos a segundos, a inundar os logs e a martelar a
-API da Plex. Isso obriga a uma política de erros explícita, registada em
-[ADR-007](./adr-007-error-policy.md). A segunda é que, como PID 1 num container, o Python não
-aplica as disposições por omissão dos sinais: sem *handler* explícito, **SIGTERM é ignorado**. Com o
-processo a dormir 6 horas, `docker stop` espera 10 segundos e faz SIGKILL — potencialmente a meio de
-uma sequência `addItems`/`removeItems`.
+The persistent loop has two consequences the original specification did not handle. The first is that
+`restart: unless-stopped` turns any error termination into a **restart cycle**: with an invalid token the
+container would restart every few seconds, flooding the logs and hammering Plex's API. That forces an
+explicit error policy, recorded in [ADR-007](./adr-007-error-policy.md). The second is that, as PID 1 in
+a container, Python does not apply the default signal dispositions: without an explicit handler,
+**SIGTERM is ignored**. With the process asleep for 6 hours, `docker stop` waits 10 seconds and then
+SIGKILLs — potentially in the middle of a write sequence.
 
-## Decisão
+## Decision
 
-O script é um **loop no próprio processo do entrypoint**: executa uma iteração, dorme
-`INTERVAL_MINUTES`, repete. Sem `cron`, sem supervisor, sem agendador externo.
+The script is a **loop in the entrypoint process itself**: run a pass, wait, repeat. No `cron`, no
+supervisor, no external scheduler.
 
-- No `docker compose`: `restart: unless-stopped`, `init: true`, e `logging` com driver `json-file` e
-  opções `max-size: "10m"` / `max-file: "3"` — sem limite, os logs de um processo que nunca termina
-  crescem indefinidamente.
-- **Sinais tratados explicitamente**: *handlers* para SIGTERM e SIGINT que levantam uma flag de
-  paragem. O sono é feito em **fatias curtas** (por exemplo `threading.Event().wait()` ou blocos de
-  5–30 s a verificar a flag), nunca com um `time.sleep()` de 6 horas. Ao receber o sinal, o processo
-  conclui ou aborta a iteração em curso e sai com código 0. `docker stop` passa a desligar de forma
-  limpa em vez de matar a meio.
-- **Exclusão mútua por `fcntl.flock(LOCK_EX | LOCK_NB)`** sobre um descritor mantido aberto durante
-  toda a vida do processo. Nunca por existência de ficheiro nem por *PID file*: `/tmp` sobrevive a um
-  reinício do container (`restart: unless-stopped` não recria o filesystem) e um *lock* órfão
-  bloquearia o script para sempre — um estado escondido, precisamente o que o critério de aceitação
-  17 existe para apanhar. Com `flock`, o kernel liberta o *lock* quando o processo morre, seja como
-  for que morra. Se o *lock* estiver tomado: log INFO `outra execucao em curso, a sair` e código de
-  saída **0**.
-- **Sinal de vida obrigatório**: a linha `resumo:` é registada em **todas** as iterações, mesmo
-  quando nada muda — um container silencioso é indistinguível de um container morto. Iterações não
-  concluídas registam a variante `resumo: estado=falha ...` e a espera longa de autenticação emite
-  uma linha `resumo: estado=espera-auth ...` por intervalo, para que o `grep resumo:` continue a
-  funcionar durante as 6 horas de espera.
-- **Healthcheck como script Python dentro da imagem**, não como expressão na instrução
-  `HEALTHCHECK`: a instrução é estática na imagem e `INTERVAL_MINUTES` é uma variável de *runtime*. O
-  script lê `os.environ["INTERVAL_MINUTES"]` e compara com `/tmp/last_success`. Só iterações
-  concluídas com sucesso escrevem esse ficheiro (`DRY_RUN` conta como sucesso; iteração falhada e
-  espera de autenticação não escrevem), e a ausência do ficheiro durante o `start_period` do compose
-  não é `unhealthy`.
-- Um único ficheiro `main.py`, sem estrutura de pacote — coerente com o número de peças que esta
-  decisão procura minimizar.
+- In `docker compose`: `restart: unless-stopped`, `init: true`, and `logging` with the `json-file` driver
+  and `max-size: "10m"` / `max-file: "3"` — without a limit, the logs of a process that never exits grow
+  indefinitely.
+- **Signals handled explicitly**: handlers for SIGTERM and SIGINT that raise a stop flag. The wait
+  happens in **short slices** (`threading.Event().wait()` in blocks of a few seconds), never a 6-hour
+  `time.sleep()`. On receiving the signal the process finishes or abandons the current pass and exits
+  with code 0. `docker stop` then shuts down cleanly instead of killing mid-write.
+- **Mutual exclusion with `fcntl.flock(LOCK_EX | LOCK_NB)`** on a descriptor held open for the process's
+  whole life. Never by file existence and never a PID file: `/tmp` survives a container restart
+  (`restart: unless-stopped` does not recreate the filesystem) and an orphaned lock would block the
+  script forever — hidden state, which is exactly what this rule exists to avoid. With `flock` the kernel
+  releases the lock when the process dies, however it dies. If the lock is taken: INFO
+  `another run is in progress, exiting` and exit code **0**.
+- **A mandatory sign of life**: the `summary:` line is logged on **every** pass, even when nothing
+  changes — a silent container is indistinguishable from a dead one. Passes that did not complete log the
+  `summary: state=failed ...` variant, and the long authentication wait emits a
+  `summary: state=auth-wait ...` line roughly once an hour, so that `grep summary:` keeps working through
+  the 6-hour wait.
+- **The healthcheck is a Python script inside the image**, not an expression in the `HEALTHCHECK`
+  instruction: the instruction is static in the image while `INTERVAL_MINUTES` is a runtime variable. The
+  script reads the environment and compares against `/tmp/last_success`. Only successfully completed
+  passes write that file (`DRY_RUN` counts as success; a failed pass and the authentication wait do not),
+  and its absence during the compose `start_period` is not `unhealthy`.
 
-## Consequências
+## Consequences
 
-**Positivas:**
+**Positive:**
 
-- Uma peça só: um processo, um `PID 1`, um stdout. `docker logs -f` é toda a observabilidade
-  necessária.
-- O intervalo é uma variável de ambiente lida pelo próprio processo, sem tradução para sintaxe de
-  `cron` e sem reexportar o ambiente.
-- O custo de arranque (autenticação, ligação, sessão HTTP) paga-se uma vez, não a cada execução.
-- `restart: unless-stopped` cobre falhas do host e reinícios do Docker sem agendador externo.
-- Com `flock` e *handlers* de sinal, o desligar é limpo e não há estado escondido a bloquear
-  arranques futuros.
+- One piece: one process, one PID 1, one stdout. `docker logs -f` is all the observability needed.
+- The interval is an environment variable read by the process itself, with no translation into `cron`
+  syntax and no re-exporting of the environment.
+- Startup cost (authentication, connection, HTTP session) is paid once, not on every run.
+- `restart: unless-stopped` covers host failures and Docker restarts with no external scheduler.
+- With `flock` and signal handlers, shutdown is clean and there is no hidden state to block future
+  starts.
 
-**Negativas:**
+**Negative:**
 
-- Um processo de vida longa acumula os problemas dos processos de vida longa: fugas de memória,
-  sessões HTTP obsoletas, objectos com estado preso ao momento do `fetch`. É por isso que
-  [ADR-002](./adr-002-stateless-script.md) obriga a refazer todas as leituras em cada iteração.
-- O agendamento é por **intervalo desde o fim da iteração anterior**, não por hora fixa. As execuções
-  vão derivando ao longo dos dias, e não há forma de dizer "todos os dias às 7h" sem código
-  adicional.
-- Alterar `INTERVAL_MINUTES` exige recriar o container; não há recarregamento de configuração.
-- O loop persistente é o que torna obrigatória a política de erros de
-  [ADR-007](./adr-007-error-policy.md): sem ela, `restart: unless-stopped` converte qualquer
-  erro num ciclo de reinícios.
-- O sono em fatias e os *handlers* de sinal são complexidade que o `cron` daria de graça.
+- A long-lived process accumulates the problems of long-lived processes: memory leaks, stale HTTP
+  sessions, objects holding state frozen at fetch time. That is why every pass re-reads everything and
+  caches no domain objects.
+- Scheduling is by **interval since the end of the previous pass**, not at a fixed time. Runs drift over
+  the days, and there is no way to say "every day at 07:00" without extra code.
+- Changing `INTERVAL_MINUTES` requires recreating the container; there is no configuration reload.
+- The persistent loop is what makes the error policy in [ADR-007](./adr-007-error-policy.md) mandatory:
+  without it, `restart: unless-stopped` converts any error into a restart cycle.
+- Sliced sleeping and signal handlers are complexity that `cron` would have given for free.
