@@ -31,11 +31,11 @@ class FakeShow:
         self.librarySectionID = section
         self.leafCount = leaves
         self.viewedLeafCount = viewed
-        self.title = f"Série {rating_key}"
+        self.title = f"Show {rating_key}"
 
 
 class FakeWatchlistItem:
-    def __init__(self, guid: str, title: str = "Série", guids: list | None = None) -> None:
+    def __init__(self, guid: str, title: str = "Show", guids: list | None = None) -> None:
         self.guid = guid
         self.title = title
         self.type = "show"

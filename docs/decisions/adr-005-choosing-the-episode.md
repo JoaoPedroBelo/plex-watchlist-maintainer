@@ -1,4 +1,4 @@
-# ADR-005: Escolha do Próximo Episódio — On Deck Validado por Numeração
+# ADR-005: Choosing the Next Episode — On Deck Validated by Numbering
 
 > [!IMPORTANT]
 > **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** No episode is chosen any more. The only question asked of a show is whether anything is unwatched.
@@ -10,112 +10,111 @@
 
 Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
-## Contexto
+## Context
 
-Para cada série emparelhada, o script tem de escolher **um** episódio: aquele que representa o ponto
-de avanço do utilizador nessa série. É a decisão central do produto e a que a spec original tratava
-de forma contraditória.
+For every matched show, the script has to choose **one** episode: the one that represents the user's
+point of progress in that show. It is the central product decision and the one the original spec
+handled contradictorily.
 
-A [spec, §5.1](../specs/spec-plex-pendentes.md) manda usar `show.onDeck()` — o episódio On Deck
-calculado *pelo servidor*, o mesmo que o utilizador vê no Continue Watching — e, como fallback
-quando devolve `None`, o primeiro elemento de `show.unwatched()` ordenado por (temporada, episódio).
-A justificação estilística é forte: elimina a lógica de "episódio visto de numeração mais alta", que
-era a parte mais frágil da spec, e garante coerência com o que o Plex mostra.
+The [spec, §5.1](../specs/spec-plex-pending.md) mandates using `show.onDeck()` — the On Deck episode
+computed *by the server*, the same one the user sees in Continue Watching — and, as a fallback when it
+returns `None`, the first element of `show.unwatched()` sorted by (season, episode). The stylistic
+justification is strong: it eliminates the "highest-numbered watched episode" logic, which was the
+most fragile part of the spec, and guarantees consistency with what Plex shows.
 
-Mas §6 exige "nunca devolver episódio anterior ao último visto", e dois critérios de aceitação
-tornam essa exigência concreta:
+But §6 requires "never return an episode earlier than the last watched one", and two acceptance
+criteria make that requirement concrete:
 
-- **critério 11** — série em que se saltou a temporada 1 e se viu a 2: tem de escolher episódio da 2,
-  nunca da 1. Com o fallback tal como estava escrito, `unwatched()` ordenado devolve S01E01 e o
-  critério falha.
-- **critério 16** — série vista até à temporada 5, rever um episódio da temporada 1: tem de continuar
-  a apontar para a 5. O On Deck do Plex é conhecido por **recuar** neste cenário (é exactamente a
-  queixa recorrente "o On Deck voltou para a temporada 1"): o servidor devolve o episódio seguinte da
-  T1, `onDeck()` não é `None`, o fallback nunca corre, e o critério falha mesmo com o fallback
-  corrigido.
+- **criterion 11** — a show where season 1 was skipped and season 2 was watched: it has to choose an
+  episode from season 2, never from season 1. With the fallback as it was written, a sorted
+  `unwatched()` returns S01E01 and the criterion fails.
+- **criterion 16** — a show watched up to season 5, rewatching an episode from season 1: it has to
+  keep pointing at season 5. Plex's On Deck is known to **go backwards** in this scenario (it is
+  exactly the recurring complaint "On Deck went back to season 1"): the server returns the next
+  episode of S1, `onDeck()` is not `None`, the fallback never runs, and the criterion fails even with
+  the fallback corrected.
 
-As alternativas consideradas foram:
+The alternatives considered were:
 
-1. **Só `onDeck()`, sem fallback** — rejeitada: o On Deck do servidor está sujeito à janela de
-   semanas configurada pelo admin (16 por omissão). Séries paradas há mais de quatro meses caem fora
-   da janela e devolvem `None`, que é precisamente a queixa original que motivou este script. Sem
-   fallback, o script não faz nada de melhor que o Continue Watching nativo. Falha também o
-   critério 16 pelo recuo descrito acima.
-2. **Só `unwatched()` ordenado, sem noção de último visto** — rejeitada: falha os critérios 11 e 16,
-   porque devolve sempre o primeiro não-visto por numeração, independentemente de onde o utilizador
-   está.
-3. **Ordenar por data de visualização** (`lastViewedAt` do episódio mais recente) — rejeitada: falha
-   o critério 16 por construção. Quem está na temporada 5 e revisita um episódio da 1 passaria a ver
-   a lista apontar para a temporada 1, que é o comportamento que se está a tentar corrigir.
-4. **`onDeck()` como sugestão validada por numeração, com fallback por numeração** — escolhida.
+1. **`onDeck()` only, with no fallback** — rejected: the server's On Deck is subject to the
+   admin-configured window in weeks (16 by default). Shows idle for more than four months fall outside
+   the window and return `None`, which is precisely the original complaint that motivated this script.
+   Without a fallback, the script does nothing better than the native Continue Watching. It also fails
+   criterion 16 through the backwards jump described above.
+2. **Sorted `unwatched()` only, with no notion of the last watched episode** — rejected: it fails
+   criteria 11 and 16, because it always returns the first unwatched episode by numbering, regardless
+   of where the user is.
+3. **Sorting by view date** (`lastViewedAt` of the most recent episode) — rejected: it fails criterion
+   16 by construction. Someone on season 5 who revisits an episode from season 1 would see the list
+   start pointing at season 1, which is the behaviour being corrected.
+4. **`onDeck()` as a suggestion validated by numbering, with a numbering-based fallback** — chosen.
 
-O desempate foi a favor dos critérios de aceitação: 11 e 16 são requisitos observáveis do produto e
-mandam sobre a preferência estilística de §5.1 de não escrever lógica de "último visto por
-numeração". Custo real da decisão: uma chamada extra a `show.watched()` por série (~30 séries), que
-§10 já exige de qualquer modo para o campo DEBUG "episódio mais alto visto".
+The tiebreaker went in favour of the acceptance criteria: 11 and 16 are observable product
+requirements and they override the stylistic preference of §5.1 not to write "last watched by
+numbering" logic. The real cost of the decision: one extra call to `show.watched()` per show (~30
+shows), which §10 already requires anyway for the DEBUG field "highest watched episode".
 
-## Decisão
+## Decision
 
-O último episódio visto por **numeração** é calculado **sempre**, e o resultado de `onDeck()` passa a
-ser uma **sugestão validada**, não uma autoridade.
+The last watched episode by **numbering** is computed **always**, and the result of `onDeck()` becomes
+a **validated suggestion**, not an authority.
 
-1. `ultimo_visto = max((e.seasonNumber, e.index))` sobre `show.watched()`, excluindo a temporada 0 se
-   `INCLUDE_SPECIALS` for `false`. Pode ser `None` se nada foi visto.
-2. `episodio = show.onDeck()`. É aceite apenas se passar duas validações: não ser da temporada 0
-   quando `INCLUDE_SPECIALS` é `false`, e a sua tupla `(temporada, episódio)` ser **estritamente
-   maior** que `ultimo_visto`. Se falhar qualquer uma, é descartado e segue-se para o caminho por
-   numeração.
-3. Caminho por numeração: escolher o primeiro de `show.unwatched()`, ordenado por
-   `(temporada, episódio)`, cuja tupla seja **estritamente maior** que `ultimo_visto`.
-4. Se `ultimo_visto` for `None` (nada visto), escolher o primeiro de `unwatched()` ordenado.
-5. Se não existir nenhum não-visto acima de `ultimo_visto`, a série **não entra** na playlist e
-   regista-se em DEBUG o motivo: `sem episodios pendentes acima do ultimo visto`.
+1. `last_watched = max((e.seasonNumber, e.index))` over `show.watched()`, excluding season 0 if
+   `INCLUDE_SPECIALS` is `false`. It may be `None` if nothing has been watched.
+2. `episode = show.onDeck()`. It is accepted only if it passes two validations: not being from season
+   0 when `INCLUDE_SPECIALS` is `false`, and its `(season, episode)` tuple being **strictly greater**
+   than `last_watched`. If either fails, it is discarded and the numbering-based path is followed.
+3. Numbering-based path: choose the first of `show.unwatched()`, sorted by `(season, episode)`, whose
+   tuple is **strictly greater** than `last_watched`.
+4. If `last_watched` is `None` (nothing watched), choose the first of a sorted `unwatched()`.
+5. If there is no unwatched episode above `last_watched`, the show **does not enter** the playlist and
+   the reason is logged at DEBUG: `no pending episodes above the last watched one`.
 
-Notas de implementação que fazem parte da decisão:
+Implementation notes that are part of the decision:
 
-- Usar a propriedade **`seasonNumber`**, nunca `parentIndex` cru: `parentIndex` é `None` quando as
-  temporadas estão escondidas na série (`skipParent`), e comparar `None` com `int` dentro de `max()`
-  ou `sorted()` levanta `TypeError`.
-- A ordenação explícita é **obrigatória**: nem `watched()` nem `unwatched()` ordenam os resultados —
-  ambos delegam em `Show.episodes()`, que lê `/allLeaves` sem parâmetro de ordenação. Não há garantia
-  contratual nenhuma sobre a ordem de chegada.
-- `unwatched()` filtra por `viewCount=0` e `watched()` por `viewCount > 0`. Um episódio deixado a
-  meio (`viewOffset > 0`, `viewCount == 0`) está em `unwatched()` e **não** em `watched()`, logo
-  `ultimo_visto` nunca engole um episódio ainda pendente. Não é preciso lógica adicional para o
+- Use the **`seasonNumber`** property, never raw `parentIndex`: `parentIndex` is `None` when seasons
+  are hidden on the show (`skipParent`), and comparing `None` with `int` inside `max()` or `sorted()`
+  raises `TypeError`.
+- Explicit sorting is **mandatory**: neither `watched()` nor `unwatched()` sorts its results — both
+  delegate to `Show.episodes()`, which reads `/allLeaves` with no sort parameter. There is no
+  contractual guarantee whatsoever about the order they arrive in.
+- `unwatched()` filters by `viewCount=0` and `watched()` by `viewCount > 0`. An episode left halfway
+  (`viewOffset > 0`, `viewCount == 0`) is in `unwatched()` and **not** in `watched()`, so
+  `last_watched` never swallows an episode that is still pending. No extra logic is needed for
   `viewOffset`.
-- **A regra de numeração vence sobre o "episódio a meio".** Um episódio a meio conta como pendente e
-  é o escolhido **desde que** a sua numeração seja superior ao último visto; um episódio a meio abaixo
-  do máximo visto (por exemplo, visto até S05E10 e S02E05 deixado a meio) é ignorado, e o motivo é
-  registado em DEBUG. Sem esta precedência declarada, os critérios 10 e 16 entram em conflito
-  directo.
-- O **motivo da exclusão** em DEBUG é o campo mais importante do log: sem ele, "a minha série não
-  aparece" obriga a ler código.
+- **The numbering rule wins over the "half-watched episode".** A half-watched episode counts as
+  pending and is the one chosen **provided** its numbering is above the last watched one; a
+  half-watched episode below the watched maximum (for example, watched up to S05E10 with S02E05 left
+  halfway) is ignored, and the reason is logged at DEBUG. Without this precedence declared, criteria 10
+  and 16 come into direct conflict.
+- The **reason for exclusion** at DEBUG is the most important field in the log: without it, "my show
+  does not show up" forces you to read code.
 
-## Consequências
+## Consequences
 
-**Positivas:**
+**Positive:**
 
-- Os critérios 11 e 16 passam, e passam pela mesma regra — uma só invariante ("nunca abaixo do máximo
-  visto") explica ambos.
-- O caminho primário continua a ser o do servidor, logo na esmagadora maioria dos casos a escolha
-  coincide com o Continue Watching, que é o que o utilizador espera ver.
-- O recuo do On Deck ao rever episódios antigos — a queixa que motivou o script — deixa de afectar a
-  playlist.
-- Séries fora da janela de 16 semanas do servidor voltam a ter escolha correcta, que é a mais-valia
-  face ao Continue Watching nativo.
-- A regra é testável sem servidor: o algoritmo opera sobre tuplas `(temporada, episódio)` e valida-se
-  com *stubs*.
+- Criteria 11 and 16 pass, and they pass by the same rule — a single invariant ("never below the
+  watched maximum") explains both.
+- The primary path is still the server's, so in the overwhelming majority of cases the choice
+  coincides with Continue Watching, which is what the user expects to see.
+- On Deck going backwards when old episodes are rewatched — the complaint that motivated the script —
+  stops affecting the playlist.
+- Shows outside the server's 16-week window get a correct choice again, which is the added value over
+  the native Continue Watching.
+- The rule is testable without a server: the algorithm operates over `(season, episode)` tuples and is
+  validated with *stubs*.
 
-**Negativas:**
+**Negative:**
 
-- Duas chamadas extra por série (`watched()` e `unwatched()`) em cada iteração, sempre — não só no
-  fallback. Com ~30 séries é aceitável, mas é o triplo das chamadas do caminho ingénuo.
-- A escolha pode **divergir** do que o Plex mostra no Continue Watching. É deliberado, mas é uma
-  surpresa possível para o utilizador e tem de estar documentado no README.
-- Um episódio a meio abaixo do máximo visto nunca aparece na playlist. Se o utilizador quiser
-  terminar essa revisão, tem de a encontrar pelo Continue Watching.
-- Séries com numeração irregular no servidor (episódios duplos, numeração absoluta de anime, ficheiros
-  mal nomeados) podem produzir um `ultimo_visto` enganador e excluir episódios legítimos. O motivo
-  fica em DEBUG, mas não há correcção automática.
-- A afirmação de §5.1 de que "casos como temporadas saltadas ou séries revistas passam a ser tratados
-  pelo servidor" é falsa e foi removida do corpo da spec revista.
+- Two extra calls per show (`watched()` and `unwatched()`) on every iteration, always — not just in the
+  fallback. With ~30 shows that is acceptable, but it is three times the calls of the naive path.
+- The choice may **diverge** from what Plex shows in Continue Watching. That is deliberate, but it is a
+  possible surprise for the user and has to be documented in the README.
+- A half-watched episode below the watched maximum never appears in the playlist. If the user wants to
+  finish that rewatch, they have to find it through Continue Watching.
+- Shows with irregular numbering on the server (double episodes, absolute anime numbering, badly named
+  files) can produce a misleading `last_watched` and exclude legitimate episodes. The reason is left at
+  DEBUG, but there is no automatic correction.
+- The claim in §5.1 that "cases such as skipped seasons or rewatched shows become the server's problem"
+  is false and was removed from the body of the revised spec.

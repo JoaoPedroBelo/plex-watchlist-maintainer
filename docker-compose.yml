@@ -2,7 +2,7 @@ services:
   watchlist:
     # Pulled, not built. Watchtower can only compare a running container against a
     # registry, so a locally built image would silently opt out of unattended updates —
-    # which is the whole reason release.yml publishes this in the first place. To run a
+    # which is the whole reason the CI workflow publishes this in the first place. To run a
     # local change instead, build it yourself and point the tag here:
     #   docker build -t plex-watchlist-maintainer:dev . && edit image: below
     image: ghcr.io/joaopedrobelo/plex-watchlist-maintainer:latest

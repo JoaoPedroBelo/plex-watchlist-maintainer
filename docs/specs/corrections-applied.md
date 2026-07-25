@@ -9,7 +9,7 @@
 > how the project was originally designed. For how the code behaves today, read the
 > [README](../../README.md) and the accepted ADRs.
 
-Este ficheiro é o registo, linha a linha, do que mudou entre a **v1.0** da spec (o documento original do utilizador) e a **v1.1** publicada em [`spec-plex-pendentes.md`](./spec-plex-pendentes.md). Cada entrada diz o que estava errado, o que passou a estar, e qual o critério de aceitação de §9 que deixaria de passar sem a correção.
+Este ficheiro é o registo, linha a linha, do que mudou entre a **v1.0** da spec (o documento original do utilizador) e a **v1.1** publicada em [`spec-plex-pending.md`](./spec-plex-pending.md). Cada entrada diz o que estava errado, o que passou a estar, e qual o critério de aceitação de §9 que deixaria de passar sem a correção.
 
 Serve dois propósitos: dar ao utilizador uma leitura rápida do que foi tocado sem ter de comparar dois documentos, e servir de justificação escrita para cada desvio face ao original — nenhuma alteração à spec foi feita por preferência estilística.
 
@@ -138,11 +138,11 @@ spec parecia contradizer-se, escolheu-se a leitura que a torna coerente, sem lhe
 | **X4** | Fallback de emparelhamento por IDs externos (`tmdb://`, `tvdb://`, `imdb://`): fora de âmbito na v1 pela spec (§5, §11) e por ADR-004, mas implementado no plano (Tarefa 6) e em `main.py` | Vale a spec: **removido**. Sem um critério de aceitação próprio em §9, a condição escrita em A16 para o fallback regressar não está satisfeita | `main.py` (`_external_guids` e a chamada em `match_show` removidos), plano (`_external_guids`, `_match_by_external_ids`, `FakeSection.getGuid`, o teste e o ponto 4 dos riscos), `tests/test_matching.py` (passou a asserir que **não** há fallback) |
 | **X5** | Cabeçalhos dos ADRs em inglês (`## Status` / `Accepted` / `## Context` / …) contra o *template* em pt-PT prescrito em `contributing.md` | A regra de prosa em pt-PT manda: os oito ADRs passaram a `## Estado` / `Aceite` / `## Contexto` / `## Decisão` / `## Consequências` / `**Positivas:**` / `**Negativas:**`, exactamente como o *template* | Os 8 ficheiros de `docs/decisions/` |
 | **X6** | Conjunto aceite de `LOG_LEVEL`: a spec (§7) e `main.py` incluíam `CRITICAL`; o README e o `.env.example` não | Vale a spec: `CRITICAL` acrescentado aos dois documentos, mais um teste parametrizado pelos cinco níveis | README, `.env.example`, `tests/test_config.py` |
-| **X7** | Tabela "Validação contra os critérios de aceitação" do plano: **37 dos 47** nomes de teste que citava não existiam em `tests/`. Uma nota desculpava a divergência dizendo que eram "os nomes do plano" e remetia para a nota de estado do topo | A tabela existe para se poder ir de um critério ao teste que o cobre com um `grep`; com 79% das referências mortas não servia para nada. As 23 linhas foram reescritas com os nomes que existem de facto, e a nota desculpatória foi substituída pela regra inversa: se um nome deixar de existir, é a tabela que está errada. Verificado por script: **52 nomes citados, 52 existentes** | `docs/plans/2026-07-25-plex-pendentes-implementation-plan.md` (coluna "Teste automático" das 23 linhas, nota de método e nota de estado do topo) |
+| **X7** | Tabela "Validação contra os critérios de aceitação" do plano: **37 dos 47** nomes de teste que citava não existiam em `tests/`. Uma nota desculpava a divergência dizendo que eram "os nomes do plano" e remetia para a nota de estado do topo | A tabela existe para se poder ir de um critério ao teste que o cobre com um `grep`; com 79% das referências mortas não servia para nada. As 23 linhas foram reescritas com os nomes que existem de facto, e a nota desculpatória foi substituída pela regra inversa: se um nome deixar de existir, é a tabela que está errada. Verificado por script: **52 nomes citados, 52 existentes** | `docs/plans/2026-07-25-implementation-plan.md` (coluna "Teste automático" das 23 linhas, nota de método e nota de estado do topo) |
 
 ### Divergências que ficaram deliberadamente em aberto
 
-Duas coisas na própria spec continuam por corrigir, porque `docs/specs/spec-plex-pendentes.md` só é editada com
+Duas coisas na própria spec continuam por corrigir, porque `docs/specs/spec-plex-pending.md` só é editada com
 autorização explícita do utilizador (é o que o hook `protect-files.sh` protege):
 
 1. **§5.3 escreve "registra"** ("um *no-op* que registra `sem alteracoes`"), que é a forma brasileira. Em pt-PT

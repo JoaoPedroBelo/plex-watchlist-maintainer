@@ -324,7 +324,7 @@ Criar `main.py` com o cabeçalho, as constantes, a configuração e o logging:
 """Plex Pendentes — mantem uma playlist com o proximo episodio por ver de cada serie da Watchlist.
 
 Camada pura (sem I/O) e camada de adaptadores plexapi vivem no mesmo ficheiro, mas separadas:
-a primeira decide, a segunda executa. Ver docs/plans/2026-07-25-plex-pendentes-implementation-plan.md.
+a primeira decide, a segunda executa. Ver docs/plans/2026-07-25-implementation-plan.md.
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@
 > how the project was originally designed. For how the code behaves today, read the
 > [README](../../README.md) and the accepted ADRs.
 
-> **Versão 1.1 — revista a 2026-07-25.** Correções aplicadas em [docs/specs/correcoes-aplicadas.md](./correcoes-aplicadas.md).
+> **Versão 1.1 — revista a 2026-07-25.** Correções aplicadas em [docs/specs/corrections-applied.md](./corrections-applied.md).
 > Os pontos onde houve alteração de substância face à v1.0 estão marcados com uma nota `> **Corrigido (…)**`.
 
 Script que mantém, dentro do Plex, uma lista das séries que sigo **que têm episódios por ver neste momento**.

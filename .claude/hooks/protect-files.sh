@@ -29,14 +29,14 @@ fi
 PROTECTED_PATTERNS=(
   ".git/"
   "docker-compose.override.yml"
-  "docs/specs/spec-plex-pendentes.md"
+  "docs/specs/spec-plex-pending.md"
 )
 
 for pattern in "${PROTECTED_PATTERNS[@]}"; do
   if [[ "$FILE_PATH" == *"$pattern"* ]]; then
     echo "Blocked: $FILE_PATH matches protected pattern '$pattern'. This file should not be modified by Claude." >&2
-    if [[ "$pattern" == "docs/specs/spec-plex-pendentes.md" ]]; then
-      echo "The spec is the source of truth. Record any divergence in docs/specs/correcoes-aplicadas.md instead, and only edit the spec after the user says so explicitly." >&2
+    if [[ "$pattern" == "docs/specs/spec-plex-pending.md" ]]; then
+      echo "The spec is the source of truth. Record any divergence in docs/specs/corrections-applied.md instead, and only edit the spec after the user says so explicitly." >&2
     fi
     exit 2
   fi

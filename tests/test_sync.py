@@ -33,11 +33,11 @@ C = "plex://show/ccc"
 TODAY = "2026-07-25"
 
 
-def tracked(title: str = "Série") -> ShowState:
+def tracked(title: str = "Show") -> ShowState:
     return ShowState(title, STATUS_IN_WATCHLIST, TODAY)
 
 
-def removed(title: str = "Série") -> ShowState:
+def removed(title: str = "Show") -> ShowState:
     return ShowState(title, STATUS_SCRIPT_REMOVED, TODAY)
 
 

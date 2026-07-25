@@ -1,4 +1,4 @@
-# ADR-002: Script Sem Estado Persistente
+# ADR-002: A Script With No Persistent State
 
 > [!IMPORTANT]
 > **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** The script is no longer stateless. Persistent state is what makes writing to the watchlist safe, and it is the only thing that tells the script's own removals from the user's.
@@ -10,77 +10,75 @@
 
 Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
-## Contexto
+## Context
 
-O script corre indefinidamente e reconcilia uma playlist com a Watchlist do utilizador. A pergunta
-de desenho é se precisa de memória entre execuções: guardar as séries já processadas, o episódio
-escolhido da última vez, o conjunto anterior da playlist, ou o histórico de decisões.
+The script runs indefinitely and reconciles a playlist against the user's watchlist. The design
+question is whether it needs memory between runs: recording the shows already processed, the episode
+chosen last time, the previous contents of the playlist, or the history of decisions.
 
-Toda a informação necessária já existe no servidor Plex e é a fonte de verdade: a Watchlist diz o
-que se segue, os contadores de visualização dizem o que já foi visto, e a playlist diz o que está
-publicado. Qualquer cópia local dessa informação é, por definição, uma segunda verdade que pode
-divergir.
+All the information needed already exists on the Plex server and is the source of truth: the
+watchlist says what is being followed, the view counters say what has already been watched, and the
+playlist says what is published. Any local copy of that information is, by definition, a second truth
+that can diverge.
 
-As alternativas consideradas foram:
+The alternatives considered were:
 
-- **SQLite num volume**: rejeitada. Traz esquema, migrações, ficheiro a fazer backup, e um estado
-  que pode corromper-se ou dessincronizar-se do servidor. Para um script que reconcilia dois
-  conjuntos pequenos (~30 séries), o custo de manutenção é maior do que o problema que resolve. E
-  cria a classe de bugs mais desagradável possível: o script a agir sobre uma realidade que já não
-  existe.
-- **Ficheiro JSON de estado** (último conjunto publicado, decisões anteriores): rejeitada pelas
-  mesmas razões, com o agravante de não ter transacções. Um container morto a meio da escrita do
-  ficheiro deixa estado inconsistente que ninguém sabe reparar. O critério de aceitação 17 da spec
-  (matar o container a meio da escrita e reexecutar) existe precisamente para apanhar isto.
-- **Guardar decisões para não repetir trabalho** (cache de emparelhamentos GUID → `ratingKey`):
-  rejeitada para a v1. O emparelhamento é uma consulta *server-side* barata e um `ratingKey` em
-  cache fica errado sempre que o admin refaz a biblioteca. Optimização prematura com risco de
-  correcção.
-- **Sem estado, convergindo do zero a cada iteração**: escolhida.
+- **SQLite on a volume**: rejected. It brings a schema, migrations, a file to back up, and state that
+  can corrupt or drift out of sync with the server. For a script that reconciles two small sets (~30
+  shows), the maintenance cost is greater than the problem it solves. And it creates the most
+  unpleasant class of bug possible: the script acting on a reality that no longer exists.
+- **A JSON state file** (last published set, previous decisions): rejected for the same reasons, with
+  the added problem of having no transactions. A container killed halfway through writing the file
+  leaves inconsistent state that nobody knows how to repair. Acceptance criterion 17 of the spec
+  (kill the container mid-write and re-run) exists precisely to catch this.
+- **Recording decisions to avoid repeating work** (a GUID → `ratingKey` match cache): rejected for
+  v1. Matching is a cheap *server-side* query, and a cached `ratingKey` goes wrong whenever the admin
+  rebuilds the library. Premature optimisation with a correctness risk.
+- **No state, converging from scratch on every iteration**: chosen.
 
-## Decisão
+## Decision
 
-O script é **stateless**: não há base de dados, não há ficheiro de estado, não há memória de domínio
-entre iterações.
+The script is **stateless**: there is no database, no state file, no domain memory between
+iterations.
 
-- Cada iteração calcula o resultado desejado **a partir do zero** e converge para ele. O algoritmo é
-  idempotente: correr duas vezes seguidas sem nada mudar produz `sem alterações` e zero escritas.
-- Cada iteração **refaz** os passos de autenticação e ligação e volta a buscar a Watchlist, os itens
-  da biblioteca e a playlist. Não se guardam objectos `MyPlexAccount`, `PlexServer`, `Show` ou
-  `Playlist` entre iterações: os atributos de estado de visualização (`viewCount`,
-  `viewedLeafCount`, `isPlayed`) ficam presos ao momento do `fetch`, e um objecto reutilizado faria
-  a playlist nunca reagir a episódios vistos nem a episódios novos — com um sintoma indistinguível
-  de "o Plex não actualizou".
-- Só duas coisas sobrevivem legitimamente à iteração, e nenhuma é estado de domínio: a **sessão
-  HTTP** (reutilizada por eficiência e para a instrumentação de contagem de chamadas) e a **flag de
-  notificação de autenticação** já emitida, cuja limitação está descrita em
+- Every iteration works out the desired result **from scratch** and converges on it. The algorithm is
+  idempotent: running it twice in a row with nothing changed produces `no changes` and zero writes.
+- Every iteration **redoes** the authentication and connection steps and re-fetches the watchlist, the
+  library items and the playlist. No `MyPlexAccount`, `PlexServer`, `Show` or `Playlist` objects are
+  kept between iterations: the watch-state attributes (`viewCount`, `viewedLeafCount`, `isPlayed`) are
+  frozen at the moment of the `fetch`, and a reused object would make the playlist never react to
+  watched episodes or to new ones — with a symptom indistinguishable from "Plex did not update".
+- Only two things legitimately survive an iteration, and neither is domain state: the **HTTP session**
+  (reused for efficiency and for the call-counting instrumentation) and the **authentication
+  notification flag** already emitted, whose limitation is described in
   [ADR-007](./adr-007-error-policy.md).
-- `/tmp/last_success` (sinal de vida para o `HEALTHCHECK`) e o descritor do *lock* de execução são
-  ficheiros **efémeros**, não estado de domínio: se desaparecerem, o comportamento do script é
-  idêntico. Vivem em `/tmp` dentro do container, deliberadamente sem volume.
-- Nada de domínio é escrito em disco. A única escrita do script é na playlist, no servidor (ver
-  [ADR-003](./adr-003-in-place-reconciliation.md)).
+- `/tmp/last_success` (the liveness signal for the `HEALTHCHECK`) and the run lock's file descriptor
+  are **ephemeral** files, not domain state: if they disappear, the script behaves identically. They
+  live in `/tmp` inside the container, deliberately without a volume.
+- Nothing of the domain is written to disk. The script's only write is to the playlist, on the server
+  (see [ADR-003](./adr-003-in-place-reconciliation.md)).
 
-## Consequências
+## Consequences
 
-**Positivas:**
+**Positive:**
 
-- Sem estado persistente não há estado corrompido, não há migrações e não há backups a manter.
-- Matar o container a qualquer momento é seguro: a iteração seguinte reconstrói tudo e converge.
-  É este desenho que o critério de aceitação 17 valida.
-- O comportamento é trivialmente reproduzível: o resultado depende apenas do estado actual do
-  servidor, não de uma história local que ninguém pode inspeccionar.
-- Depurar é ler uma iteração de logs. Não há "porque é que o script pensa que esta série já saiu".
-- Actualizar a imagem é substituir o container, sem passos de migração.
+- With no persistent state there is no corrupted state, no migrations and no backups to maintain.
+- Killing the container at any moment is safe: the next iteration rebuilds everything and converges.
+  It is this design that acceptance criterion 17 validates.
+- The behaviour is trivially reproducible: the result depends only on the current state of the
+  server, not on a local history nobody can inspect.
+- Debugging is reading one iteration of logs. There is no "why does the script think this show has
+  already gone".
+- Updating the image is replacing the container, with no migration steps.
 
-**Negativas:**
+**Negative:**
 
-- Cada iteração repete todo o trabalho de leitura, incluindo o emparelhamento por GUID de todas as
-  séries da Watchlist. Com ~30 séries e um intervalo por omissão de 6 horas, o custo é irrelevante,
-  mas não escala indefinidamente.
-- Não há histórico consultável dentro do script: para saber o que mudou na semana passada, a única
-  fonte é o `docker logs` e a linha de resumo (formato fixo e greppável, spec §10).
-- Não é possível detectar transições que exijam memória (por exemplo, "esta série entrou e saiu três
-  vezes hoje"). Aceita-se: nenhum requisito o pede.
-- A flag de notificação de autenticação, por ser em memória, reinicia com o container e pode gerar
-  uma segunda notificação. É o preço explícito de não persistir nada.
+- Every iteration repeats all the read work, including the GUID matching of every show in the
+  watchlist. With ~30 shows and a default interval of 6 hours the cost is irrelevant, but it does not
+  scale indefinitely.
+- There is no history to consult inside the script: to find out what changed last week, the only
+  source is `docker logs` and the summary line (fixed, greppable format, spec §10).
+- It is not possible to detect transitions that require memory (for example, "this show came in and
+  went out three times today"). That is accepted: no requirement asks for it.
+- The authentication notification flag, being in memory, resets with the container and can produce a
+  second notification. That is the explicit price of persisting nothing.

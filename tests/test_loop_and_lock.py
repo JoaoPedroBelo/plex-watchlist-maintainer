@@ -298,7 +298,7 @@ class TestMarkSuccess:
 
     def test_an_unwritable_path_is_a_warning_not_a_failure(self, monkeypatch, caplog):
         """The file is ephemeral: if it disappears the script behaves identically."""
-        monkeypatch.setattr(main, "LAST_SUCCESS_PATH", "/nao/existe/last_success")
+        monkeypatch.setattr(main, "LAST_SUCCESS_PATH", "/does/not/exist/last_success")
 
         with caplog.at_level(logging.WARNING, logger="watchlist"):
             mark_success()

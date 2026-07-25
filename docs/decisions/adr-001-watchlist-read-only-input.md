@@ -1,4 +1,4 @@
-# ADR-001: Watchlist do Plex como Entrada Somente-Leitura
+# ADR-001: The Plex Watchlist as a Read-Only Input
 
 > [!IMPORTANT]
 > **Superseded by [ADR-010](./adr-010-watchlist-as-output.md).** The watchlist is no longer read-only: it is now the output. The ambiguity this ADR could not solve is settled by recording every removal in a state file.
@@ -10,82 +10,85 @@
 
 Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
-## Contexto
+## Context
 
-O script tem de saber que séries o utilizador segue neste momento. O requisito de produto é
-rígido e vem da [spec, §1](../specs/spec-plex-pendentes.md): o utilizador nunca edita ficheiros de
-configuração para gerir séries, e o único gesto de que dispõe é adicionar ou remover da Watchlist
-do Plex. Adicionar significa "passo a seguir"; remover significa "deixei de seguir,
-definitivamente".
+The script has to know which shows the user follows at any given moment. The product requirement is
+rigid and comes from the [spec, §1](../specs/spec-plex-pending.md): the user never edits configuration
+files to manage shows, and the only gesture available is adding to or removing from the Plex
+watchlist. Adding means "I am following this"; removing means "I have stopped following this, for
+good".
 
-O problema é decidir se o script pode também **escrever** nessa mesma lista. À primeira vista é
-tentador: uma série sem episódios pendentes sairia da Watchlist e voltaria quando entrasse um
-episódio novo, e a Watchlist passava a ser simultaneamente entrada e saída, sem playlist nenhuma.
+The problem is deciding whether the script may also **write** to that same list. At first glance it
+is tempting: a show with no pending episodes would leave the watchlist and come back when a new
+episode arrived, and the watchlist would become both input and output, with no playlist at all.
 
-As alternativas consideradas foram:
+The alternatives considered were:
 
-- **Escrever na Watchlist com heurística de data e contagem de remoções**: rejeitada. Se o script
-  remove séries, deixa de ser possível distinguir "o utilizador removeu porque desistiu" de "o
-  script removeu porque não havia nada pendente". Essa ambiguidade não tem solução fiável — só
-  heurísticas com data da remoção e contagem de remoções, que falham em casos reais e frequentes:
-  acabar uma série e desistir dela no mesmo minuto, maratonas interrompidas a meio, episódios que o
-  admin adiciona ao servidor com atraso de dias. Uma heurística errada aqui apaga séries que o
-  utilizador queria seguir, em silêncio, e sem forma de as recuperar. É também exactamente o tipo de
-  inferência de intenção que a spec §11 proíbe.
-- **Ficheiro de séries seguidas no repositório ou em volume** (`SHOWS=...`): rejeitada. Obriga o
-  utilizador a editar configuração e a reiniciar o container para seguir uma série nova, o que
-  contraria o requisito central de §1. Duplica uma lista que já existe no Plex e que fica
-  imediatamente dessincronizada. Introduz estado persistente de domínio, proibido por
+- **Writing to the watchlist with a date-and-removal-count heuristic**: rejected. If the script
+  removes shows, it becomes impossible to tell "the user removed it because they gave up" from "the
+  script removed it because there was nothing pending". That ambiguity has no reliable solution —
+  only heuristics based on removal date and removal count, which fail in real and frequent cases:
+  finishing a show and giving up on it in the same minute, binges interrupted halfway, episodes the
+  admin adds to the server days late. A wrong heuristic here deletes shows the user wanted to follow,
+  silently, with no way to recover them. It is also exactly the kind of intent inference that spec
+  §11 forbids.
+- **A followed-shows file in the repository or on a volume** (`SHOWS=...`): rejected. It forces the
+  user to edit configuration and restart the container to follow a new show, which contradicts the
+  central requirement of §1. It duplicates a list that already exists in Plex and that goes out of
+  sync immediately. It introduces persistent domain state, forbidden by
   [ADR-002](./adr-002-stateless-script.md).
-- **Collections do servidor como entrada**: rejeitada. As collections no Plex são por **servidor**,
-  não por utilizador — alterá-las mudaria a biblioteca de todos os membros. Além disso o utilizador
-  deste projecto não é admin do servidor e não as pode criar. As playlists, ao contrário, são por
-  utilizador (spec, Anexo C).
-- **Watchlist somente-leitura, com a saída numa playlist separada**: escolhida.
+- **Server collections as the input**: rejected. Collections in Plex are per **server**, not per
+  user — changing them would change the library for every member. On top of that, the user of this
+  project is not the server admin and cannot create them. Playlists, by contrast, are per user (spec,
+  Appendix C).
+- **A read-only watchlist, with the output in a separate playlist**: chosen.
 
-## Decisão
+## Decision
 
-A Watchlist do Plex é a **única entrada** do sistema e é **somente-leitura**. O script nunca lhe
-escreve, em nenhuma circunstância.
+The Plex watchlist is the **only input** to the system and is **read-only**. The script never writes
+to it, under any circumstances.
 
-- A leitura é feita com `account.watchlist(libtype="show")`, sem passar `maxresults` — o `plexapi`
-  já pagina internamente até esgotar os resultados, e `maxresults` é a única forma de truncar por
-  acidente.
-- Entrada e saída ficam em objectos distintos: a Watchlist entra, a playlist `PLAYLIST_NAME` sai.
-  A escolha desse destino de saída está registada em
-  [ADR-008](./adr-008-playlist-as-output.md) e a mecânica da escrita em
+- Reading is done with `account.watchlist(libtype="show")`, without passing `maxresults` — `plexapi`
+  already paginates internally until the results are exhausted, and `maxresults` is the only way to
+  truncate the list by accident.
+- Input and output live in distinct objects: the watchlist comes in, the `PLAYLIST_NAME` playlist
+  goes out. The choice of that output destination is recorded in
+  [ADR-008](./adr-008-playlist-as-output.md) and the mechanics of the write in
   [ADR-003](./adr-003-in-place-reconciliation.md).
-- Se a leitura da Watchlist falhar, a iteração é abandonada e a playlist **não é tocada** (ver
-  [ADR-007](./adr-007-error-policy.md)). Uma playlist desactualizada é aceitável; uma playlist
-  destruída por um `timeout` não é.
-- O script é indiferente à opção `Sync Watch State and Ratings` do servidor, precisamente porque
-  nunca escreve na Watchlist. Se o Plex remover alguma coisa por sua iniciativa, o script deixa de a
-  mostrar e o utilizador volta a adicionar; não há corrupção possível.
-- Séries da Watchlist que não existem na biblioteca são normais e esperadas: log INFO, nunca ERROR.
-- Ler a Watchlist é a única operação que passa pelo serviço *Discover* da Plex, que não é
-  documentado publicamente. Por ser só leitura, o pior caso é o script parar de actualizar e avisar.
+- If reading the watchlist fails, the iteration is abandoned and the playlist is **left untouched**
+  (see [ADR-007](./adr-007-error-policy.md)). An out-of-date playlist is acceptable; a playlist
+  destroyed by a `timeout` is not.
+- The script is indifferent to the server's `Sync Watch State and Ratings` setting, precisely because
+  it never writes to the watchlist. If Plex removes something of its own accord, the script stops
+  showing it and the user adds it back; no corruption is possible.
+- Watchlist shows that do not exist in the library are normal and expected: log INFO, never ERROR.
+- Reading the watchlist is the only operation that goes through Plex's *Discover* service, which is
+  not publicly documented. Because it is read-only, the worst case is the script stopping updating
+  and warning about it.
 
-## Consequências
+## Consequences
 
-**Positivas:**
+**Positive:**
 
-- A ambiguidade "desisti" vs "acabei" desaparece por construção, sem heurísticas e sem estado.
-- O único gesto do utilizador continua a ser a Watchlist, exactamente como §1 exige.
-- Nenhuma falha do script pode destruir a lista de séries seguidas, porque o script não tem
-  permissão de escrita sobre ela na sua própria lógica.
-- O ponto frágil do desenho (o endpoint *Discover*, não documentado) fica confinado a uma leitura
-  idempotente, cuja falha tem tratamento definido e inofensivo.
-- Torna o comportamento previsível para o utilizador: o que ele põe na Watchlist fica lá até ele o
-  tirar.
+- The "I gave up" vs "I finished it" ambiguity disappears by construction, with no heuristics and no
+  state.
+- The user's only gesture remains the watchlist, exactly as §1 requires.
+- No failure of the script can destroy the list of followed shows, because the script has no write
+  permission over it in its own logic.
+- The fragile point of the design (the undocumented *Discover* endpoint) is confined to an idempotent
+  read, whose failure has defined and harmless handling.
+- It makes the behaviour predictable for the user: what they put in the watchlist stays there until
+  they take it out.
 
-**Negativas:**
+**Negative:**
 
-- A Watchlist acumula séries acabadas. Nada as remove automaticamente, e o utilizador tem de as
-  limpar à mão se quiser a lista curta — o script apenas deixa de as mostrar na playlist.
-- Marcar uma série como vista **manualmente** ao nível da série remove-a da Watchlist (relato do
-  utilizador, não documentação da Plex; ver spec, Anexo C). Nesse caso a série sai da playlist e o
-  utilizador tem de voltar a adicioná-la. É uma limitação do Plex, não do script.
-- Passa a existir um segundo objecto a manter (a playlist de saída), com as suas próprias regras de
-  reconciliação, em vez de uma única lista que servia de entrada e saída.
-- A Watchlist vive no `plex.tv` e exige um token de conta; a biblioteca e a playlist vivem no
-  servidor. São duas superfícies de autenticação diferentes num script só.
+- The watchlist accumulates finished shows. Nothing removes them automatically, and the user has to
+  clean them out by hand if they want a short list — the script merely stops showing them in the
+  playlist.
+- Marking a show as watched **by hand** at show level removes it from the watchlist (user report, not
+  Plex documentation; see spec, Appendix C). In that case the show leaves the playlist and the user
+  has to add it back. That is a Plex limitation, not a limitation of the script.
+- There is now a second object to maintain (the output playlist), with its own reconciliation rules,
+  instead of a single list serving as both input and output.
+- The watchlist lives on `plex.tv` and requires an account token; the library and the playlist live
+  on the server. That is two different authentication surfaces in a single script.

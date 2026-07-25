@@ -138,8 +138,10 @@ the negatives are what the next person needs when they come to supersede it.
 ## Language
 
 - **English** for all prose, documentation, comments, log messages and identifiers.
-- The historical documents under `docs/specs/` and `docs/plans/`, and the bodies of superseded ADRs, are
-  in European Portuguese and are deliberately left that way. Do not translate them.
+- The historical documents under `docs/specs/` and `docs/plans/` are in European Portuguese and are
+  deliberately left that way. Do not translate them.
+- The superseded ADRs are in English, but their bodies describe the v1 design. Do not edit them to agree
+  with the current code — superseding means marking, not rewriting.
 - Log timestamps in UTC with a `Z` suffix.
 - No emojis outside the README.
 

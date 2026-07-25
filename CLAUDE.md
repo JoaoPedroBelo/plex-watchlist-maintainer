@@ -131,9 +131,10 @@ This is a project rule, not a preference.
 - **All prose, documentation, comments and log messages in English.** The project was originally
   written in European Portuguese and was translated when it was published. Do not reintroduce
   Portuguese into code, logs or new documentation.
-- **Two exceptions, both deliberate:** the historical documents under `docs/specs/` and `docs/plans/`,
-  and the superseded ADRs, are left in Portuguese, unchanged, as the record of the v1 design. Do not
-  translate or "fix" them.
+- **One exception, deliberate:** the historical documents under `docs/specs/` and `docs/plans/` are left
+  in Portuguese, unchanged, as the record of the v1 design. Do not translate or "fix" them.
+- The superseded ADRs **are** in English, but their bodies still describe the v1 design and must not be
+  edited to agree with the current code. Superseding means marking, not rewriting.
 - **Log timestamps in UTC** with a `Z` suffix — never the container's local time.
 - **No emojis** in any file except the README.
 

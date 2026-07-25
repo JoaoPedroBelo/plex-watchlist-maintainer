@@ -22,7 +22,7 @@ from main import (
 
 
 class FakeWatchlistItem:
-    def __init__(self, title: str = "Série", guid: str = "plex://show/abc") -> None:
+    def __init__(self, title: str = "Show", guid: str = "plex://show/abc") -> None:
         self.title = title
         self.guid = guid
         self.type = "show"
@@ -35,7 +35,7 @@ class FakeShow:
         self.leafCount = leaf
         self.viewedLeafCount = viewed
         self.guid = "plex://show/abc"
-        self.title = "Série"
+        self.title = "Show"
 
 
 class TestSlowIterationBudget:
