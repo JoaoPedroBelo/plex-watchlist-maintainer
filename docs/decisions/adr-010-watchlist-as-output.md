@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted. Supersedes [ADR-001](./adr-001-watchlist-somente-leitura.md),
-[ADR-002](./adr-002-script-stateless.md), [ADR-003](./adr-003-reconciliacao-in-loco.md),
-[ADR-005](./adr-005-escolha-do-episodio.md) and [ADR-008](./adr-008-destino-playlist-vs-lists.md).
+Accepted. Supersedes [ADR-001](./adr-001-watchlist-read-only-input.md),
+[ADR-002](./adr-002-stateless-script.md), [ADR-003](./adr-003-in-place-reconciliation.md),
+[ADR-005](./adr-005-choosing-the-episode.md) and [ADR-008](./adr-008-playlist-as-output.md).
 
 ## Context
 
@@ -72,7 +72,7 @@ watchlist cannot be the record of what to track.
   counters the server already keeps on the show, so it costs no extra request. With specials
   excluded those counters cannot be trusted (they include season 0) and the episodes are read.
 - There is **no episode selection any more**. The question is no longer "which episode comes next"
-  but "is anything unwatched", which is why [ADR-005](./adr-005-escolha-do-episodio.md) is
+  but "is anything unwatched", which is why [ADR-005](./adr-005-choosing-the-episode.md) is
   superseded rather than amended.
 - Writes are per show and idempotent by nature: adding a show already present and removing one
   already gone both answer `BadRequest`, which means the desired state already holds.

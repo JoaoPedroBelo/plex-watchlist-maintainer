@@ -1,193 +1,101 @@
 ---
 name: logging
-description: Convenções de logging do Plex Pendentes — formato literal da spec §10, timestamps UTC, filtro de mascaramento do X-Plex-Token, o que vai em cada nível, a linha de resumo greppável e a regra de nunca elevar o logger plexapi.
+description: Logging conventions for Plex Watchlist Maintainer — the literal line formats, UTC timestamps, the X-Plex-Token masking filter, what belongs at each level, the greppable summary line, and the rule never to raise the plexapi logger.
 user-invocable: false
 ---
 
-# Logging — OBRIGATÓRIO
+# Logging — MANDATORY
 
-**O `docker logs` é a única interface de observabilidade deste projeto. Não há ficheiros de log, não há volume, não há rotação para manter, não há base de dados.** Se não estiver no stdout, não aconteceu.
+The logs are the only interface this program has. There is no UI, so a question like "why was this
+show removed?" has to be answerable from one line of output.
 
-E o corolário: **um container silencioso é indistinguível de um container morto.** Toda a iteração deixa uma linha `resumo:`, mesmo quando falha, mesmo quando nada muda.
+## Setup
 
-## Regra dura: nunca registar o token
+- One handler, on stdout. `setup_logging()` clears the root handlers and installs it.
+- Format, exactly: `%(asctime)s %(levelname)-5s [watchlist] %(message)s`
+- Timestamps in **UTC** with a `Z` suffix: `%Y-%m-%dT%H:%M:%SZ`. Never the container's local time —
+  the formatter's `converter` is `time.gmtime` for this reason.
+- `print()` is forbidden in production code. Everything goes through `logging`, or the masking filter
+  does not apply.
 
-Isto é obrigatório e é fácil de errar. O `python-plexapi` constrói URLs com `?X-Plex-Token=...`. Se o logger dele for ativado em DEBUG, o token vai para os logs em texto limpo — e o `docker logs` não é sítio para guardar um token de conta.
+## Never log the token
 
-- **Não elevar o logger `plexapi` acima de WARNING**, nem mesmo com `LOG_LEVEL=DEBUG`.
-- **Aplicar um filtro de mascaramento ao handler**, não a chamadas individuais: substituir qualquer ocorrência de `X-Plex-Token=<valor>` por `X-Plex-Token=***` em tudo o que for registado, **incluindo mensagens de exceção e stack traces**. Uma exceção não tratada tem de sair mascarada.
-- **Nunca registar o valor de `PLEX_TOKEN`**, nem truncado, nem o número de caracteres iniciais. No arranque, apenas `token: presente (N caracteres)`.
-- **Nunca `print()`** — contorna o filtro por definição.
+Not even truncated. `TokenMaskingFilter` is not optional:
 
-```python
-import logging
-import re
+- It replaces `X-Plex-Token=<value>` with `X-Plex-Token=***`, and the configured token with `***`,
+  everywhere — in the formatted message, in the arguments, and in rendered exception text.
+- It interpolates **first**, then masks. Masking the format string would eat the `%s` placeholders
+  themselves, because `X-Plex-Token=%s` matches the value pattern.
+- Exception text goes through `exc_text`, masked once rendered, and `exc_info` is then cleared so
+  nothing re-renders it unmasked downstream.
+- At startup, log only `token present (N characters)`. Never the value, never a prefix.
 
-TOKEN_PATTERN = re.compile(r"(X-Plex-Token=)[^&\s\"']+", re.IGNORECASE)
+**The `plexapi` logger never rises above `WARNING`**, not even with `LOG_LEVEL=DEBUG`: it builds URLs
+containing `?X-Plex-Token=...` and `docker logs` is no place to keep an account token. `urllib3`,
+`requests` and `charset_normalizer` are capped for the same reason plus noise — `charset_normalizer`
+chatters at DEBUG on every single response, which on a 177-show watchlist buries the diagnostic
+output that `LOG_LEVEL=DEBUG` exists to produce.
 
+## The summary line
 
-class RedactTokenFilter(logging.Filter):
-    """Mascara o token em tudo o que passa pelo handler, incluindo excecoes."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = TOKEN_PATTERN.sub(r"\1***", record.msg)
-        if record.args:
-            record.args = tuple(
-                TOKEN_PATTERN.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args
-            )
-        return True
-```
-
-O filtro tem de estar no **handler** (aplica-se a tudo, incluindo o que o `plexapi` emita em WARNING), e a formatação de exceções tem de passar por ele. Um filtro só no logger da aplicação deixa passar tudo o que venha de bibliotecas.
-
-```python
-logging.getLogger("plexapi").setLevel(logging.WARNING)  # NUNCA acima disto
-```
-
-## Formato
-
-Uma linha por evento. Nada de blocos multi-linha, exceto stack traces.
+One per iteration, and the prefix is load-bearing: `summary:` is what makes months of history
+greppable with a single command.
 
 ```
-2026-07-24T14:03:11Z INFO  [pendentes] mensagem
+summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 duration=4.2s
 ```
 
-- **Timestamps em UTC.** O sufixo `Z` obriga a isso — não é a hora local do container. Um `Z` numa hora local é uma mentira que estraga qualquer correlação futura.
-- Nível alinhado a 5 caracteres (`INFO ` com espaço), para as colunas ficarem legíveis num `docker logs`.
-- Prefixo fixo `[pendentes]`.
-- **Mensagens em português**, com os literais da spec (`sem alteracoes`).
+| Field       | Meaning                                                        |
+| ----------- | -------------------------------------------------------------- |
+| `watchlist` | Shows in the watchlist right now                                |
+| `matched`   | Shows that got a verdict (found in a configured library)         |
+| `pending`   | Of those, how many still have something to watch                 |
+| `tracked`   | Shows in the state file after the pass                           |
+| `+N`        | Added back to the watchlist                                      |
+| `-N`        | Removed from the watchlist                                       |
+| `dropped`   | Forgotten because the user removed them by hand                  |
+| `duration`  | Seconds for the whole pass                                       |
 
-```python
-from datetime import datetime, timezone
-
-
-class UtcFormatter(logging.Formatter):
-    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
-        return datetime.fromtimestamp(record.created, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-formatter = UtcFormatter("%(asctime)s %(levelname)-5s [pendentes] %(message)s")
-```
-
-## O que registar em cada nível
-
-**INFO** — o normal, tem de dar para acompanhar sem ruído:
-
-- Arranque: versão do script, versão do `plexapi`, servidor, bibliotecas resolvidas, intervalo, `DRY_RUN`, e os valores de configuração efetivamente em uso
-- Diagnóstico de arranque (§5.2): totais de emparelhamento
-- Uma linha de resumo por iteração
-- Alterações efetivas: `+ adicionado`, `- removido`, com título e SxxEyy
-- `sem alteracoes` quando o conjunto coincide
-- `outra execucao em curso, a sair` quando o lock está tomado
-
-**WARNING** — funciona, mas alguém devia saber:
-
-- Erro transitório e nova tentativa, **com o nº da tentativa** (`tentativa 2/3`)
-- Série duplicada na biblioteca, com a secção de cada candidato
-- Zero séries emparelhadas
-- Episódio sem data de estreia
-- Iteração acima de 60 s
-- Falha do webhook de notificação (nunca fatal)
-- Reconciliação abortada por falha na avaliação de séries
-- Primeira iteração com conjunto desejado vazio: `playlist vazia confirmada na proxima iteracao`
-
-**ERROR** — precisa de ação humana:
-
-- Autenticação falhada
-- Configuração inválida
-- Playlist smart, ou mais do que uma playlist com o mesmo título (com os `ratingKey` envolvidos)
-- Exceção inesperada, com stack trace
-
-**DEBUG** — o modo de desenvolvimento, para responder a "porque é que esta série não está lá":
-
-- Por cada série da Watchlist, uma linha com: título, GUID, método de emparelhamento usado, `ratingKey` encontrado, total de episódios, nº não vistos, episódio mais alto visto, episódio escolhido, e **motivo da exclusão quando não entra**
-- Conjuntos desejado e atual antes da reconciliação
-- Nº de chamadas à API e duração de cada fase
-- Nº de páginas e de itens lidos da watchlist (observabilidade permanente da paginação)
-
-**O motivo da exclusão é o campo mais importante do DEBUG.** Sem ele, "a minha série não aparece" obriga a ler código; com ele, uma linha responde. Motivos literais a usar:
-
-- `sem episodios nao vistos`
-- `sem episodios pendentes acima do ultimo visto`
-- `onDeck <SxxEyy> abaixo do ultimo visto, descartado`
-- `nao emparelhada: guid sem correspondencia nas seccoes configuradas`
-- `emparelhada fora das seccoes configuradas`
-
-Nota: o campo "episódio mais alto visto" **não** é exclusivo do DEBUG — por causa do achado A1 é calculado sempre, em todos os níveis. Em DEBUG o número de chamadas à API é maior por desenho.
-
-## Instrumentação das chamadas à API
-
-O `plexapi` não expõe contador de chamadas, e a via óbvia (subir o logger dele) está proibida. Contar envolvendo a `requests.Session` usada pelo `PlexServer`/`MyPlexAccount` com um hook de resposta, mantendo o logger `plexapi` em WARNING e o filtro de redacção aplicado a tudo.
-
-## Linha de resumo — uma por iteração
-
-Formato fixo e greppável, para dar para acompanhar meses de histórico com um `grep`.
-
-**Iteração concluída:**
+A failed iteration keeps the same prefix, with a stable slug so the grep can be narrowed:
 
 ```
-resumo: watchlist=31 emparelhadas=28 pendentes=6 playlist=6 +1 -2 duracao=4.2s
+summary: state=failed reason=server-unreachable attempts=3 duration=95.1s
+summary: state=auth-wait remaining=6h
 ```
 
-```python
-log.info(
-    "resumo: watchlist=%d emparelhadas=%d pendentes=%d playlist=%d +%d -%d duracao=%.1fs",
-    n_watchlist,
-    n_matched,
-    n_pending,
-    n_playlist,
-    len(to_add),
-    len(to_remove),
-    elapsed,
-)
-```
+Slugs are a closed set: `server-unreachable`, `watchlist-unreachable`, `partial-iteration`,
+`removal-brake`, `unexpected-exception`. Adding one means adding it to the documentation too.
 
-**`pendentes` é o número de SÉRIES que contribuíram com um episódio**, não o número de episódios não vistos. Uma leitura literal do passo 5c da spec registaria centenas neste campo e destruiria a comparabilidade histórica que a linha existe para garantir. O conjunto de episódios não vistos de uma série chama-se `nao_vistos` no código, nunca `pendentes`.
+> **`+N` and `-N` report the plan, not confirmed writes.** A removal that fails with `BadRequest` is
+> logged at DEBUG and produces a line identical to a successful one. Do not use the summary to prove
+> a write landed; read the watchlist back.
 
-Invariantes aritméticas: `emparelhadas <= watchlist` e `pendentes <= emparelhadas`.
+## What belongs at each level
 
-**Iteração não concluída** — numa iteração falhada nenhum daqueles números existe, por isso há uma segunda linha canónica, mantendo o prefixo `resumo:` para o `grep` continuar a funcionar:
+| Level     | Use for                                                                              |
+| --------- | ------------------------------------------------------------------------------------ |
+| `DEBUG`   | Per-show diagnosis: title, GUID, match method, `ratingKey`, episode counts, verdict. Why a show was excluded. Idempotent no-ops (`already on the watchlist`) |
+| `INFO`    | Startup configuration, the resolved server and libraries, each add/remove/drop, `no changes`, the summary line |
+| `WARNING` | Retried transient failures, a slow iteration, a duplicate show whose chosen copy has less progress, a webhook that would not deliver |
+| `ERROR`   | Authentication failure, invalid configuration, the removal brake tripping, an unexpected exception (with `exc_info=True`) |
 
-```
-resumo: estado=falha motivo=servidor-inacessivel tentativas=3 duracao=95.1s
-resumo: estado=espera-auth restante=6h
-```
+Rules that matter more than the table:
 
-**Durante a espera longa de auth, emitir uma linha de vida por `INTERVAL_MINUTES` (ou por hora)**, sem repetir a notificação. Seis horas de silêncio contradizem diretamente a razão de existir da linha de resumo.
+- **Every `except` logs.** `except: pass` and `except Exception: return None` are forbidden.
+- **A normal condition is not a warning.** A watchlist show that is not on the server is expected and
+  goes to DEBUG. A show existing in several libraries is normal on servers with separate HD/4K/Remux
+  libraries and is DEBUG *unless* the copy picked has less progress than another, which can change the
+  verdict — that one is a WARNING.
+- **`no changes` is an INFO line and must be emitted**, so a quiet iteration is distinguishable from a
+  broken one.
+- **Six silent hours look identical to a dead container.** During the authentication backoff, emit the
+  `state=auth-wait` line about once an hour.
 
-## Sinal de vida
+## Messages
 
-- Linha de resumo em **todas** as iterações, mesmo quando nada muda e mesmo quando falha.
-- Escrever o timestamp da última iteração com sucesso em `/tmp/last_success`. **Só iterações concluídas com sucesso escrevem o ficheiro**: `DRY_RUN` conta como sucesso; iteração falhada e espera de auth **não** escrevem.
-- O `HEALTHCHECK` é um script Python dentro da imagem que lê `INTERVAL_MINUTES` em runtime e falha se `/tmp/last_success` tiver mais de `3 x INTERVAL_MINUTES`. Ficheiro ausente durante o `start_period` não é unhealthy.
-- O ficheiro é efémero e **não constitui estado**: se desaparecer, o script funciona igual.
-
-## Notificações
-
-Só em erro de **autenticação** e de **configuração**. Payload JSON, consumível pelo Home Assistant:
-
-```json
-{ "level": "error", "kind": "auth", "message": "Token inválido (401). Regenerar e reiniciar.", "host": "plex-pendentes" }
-```
-
-```json
-{ "level": "error", "kind": "config", "message": "INTERVAL_MINUTES tem de ser um inteiro >= 1 (valor recebido: 'seis').", "host": "plex-pendentes" }
-```
-
-- O campo `kind` discrimina a automação do lado do Home Assistant: `auth`, `config`, `auth-suspeita`. O `message` de `config` identifica sempre a variável em causa.
-- **Nunca notificar erros transitórios.** No primeiro corte de rede às três da manhã desliga-se as notificações e perdem-se as que importam.
-- **Timeout curto (5 s de connect e de read), no máximo 2 tentativas.** O POST é ele próprio uma chamada de rede: um `requests` sem timeout com um Home Assistant inacessível bloqueia o loop indefinidamente.
-- Falha do webhook: WARNING, **nunca fatal**.
-- A flag de "já notifiquei" é marcada **só quando o POST devolve 2xx**, nunca ao tentar — senão uma falha do webhook faz o utilizador nunca receber a única notificação que existe. Limitar as retentativas por hora para não martelar.
-- A flag vive **em memória**, logo reinicia com o container: um reinício pode gerar uma segunda notificação. Limitação aceita e documentada.
-
-## Checklist antes de considerar o trabalho concluído
-
-- [ ] Nenhum `print(` em `main.py`
-- [ ] Logger `plexapi` em WARNING, verificado no código
-- [ ] Filtro de mascaramento no handler, com um teste que lhe passa uma mensagem com token e verifica que sai `***`
-- [ ] Um teste que verifica que o timestamp é UTC e termina em `Z`
-- [ ] Linha `resumo:` emitida no caminho de sucesso **e** no caminho de falha
-- [ ] Motivo da exclusão em DEBUG para cada série que não entra
-- [ ] `/tmp/last_success` escrito só no sucesso
+- English, lower case, no trailing period, no emojis.
+- Use `%s` lazy formatting, never f-strings, so the filter sees the arguments.
+- Name the thing that failed and what happens next: `reading the watchlist failed (attempt 1/3): 500
+  — retrying in 5s` beats `error`.
+- Say what was *not* done when a failure is non-destructive: `— watchlist untouched` is the part the
+  reader needs.

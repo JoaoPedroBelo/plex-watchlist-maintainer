@@ -34,13 +34,13 @@ output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 
 | ADR                                                             | Subject                             | Status                |
 | --------------------------------------------------------------- | ----------------------------------- | --------------------- |
-| [001](./decisions/adr-001-watchlist-somente-leitura.md)          | Watchlist as a read-only input      | Superseded by 010     |
-| [002](./decisions/adr-002-script-stateless.md)                   | Stateless script                    | Superseded by 010     |
-| [003](./decisions/adr-003-reconciliacao-in-loco.md)              | In-place playlist reconciliation    | Superseded by 010     |
-| [004](./decisions/adr-004-emparelhamento-por-guid.md)            | Matching by GUID                    | Accepted              |
-| [005](./decisions/adr-005-escolha-do-episodio.md)                | Choosing the episode                | Superseded by 010     |
-| [006](./decisions/adr-006-loop-no-entrypoint.md)                 | Loop in the entrypoint, not cron    | Accepted              |
-| [007](./decisions/adr-007-politica-de-erros.md)                  | Error policy                        | Accepted              |
-| [008](./decisions/adr-008-destino-playlist-vs-lists.md)          | Playlist as the output destination  | Superseded by 010     |
+| [001](./decisions/adr-001-watchlist-read-only-input.md)          | Watchlist as a read-only input      | Superseded by 010     |
+| [002](./decisions/adr-002-stateless-script.md)                   | Stateless script                    | Superseded by 010     |
+| [003](./decisions/adr-003-in-place-reconciliation.md)              | In-place playlist reconciliation    | Superseded by 010     |
+| [004](./decisions/adr-004-matching-by-guid.md)            | Matching by GUID                    | Accepted              |
+| [005](./decisions/adr-005-choosing-the-episode.md)                | Choosing the episode                | Superseded by 010     |
+| [006](./decisions/adr-006-loop-in-the-entrypoint.md)                 | Loop in the entrypoint, not cron    | Accepted              |
+| [007](./decisions/adr-007-error-policy.md)                  | Error policy                        | Accepted              |
+| [008](./decisions/adr-008-playlist-as-output.md)          | Playlist as the output destination  | Superseded by 010     |
 | [009](./decisions/adr-009-watch-check.md)        | Watch check between passes          | Accepted              |
 | [010](./decisions/adr-010-watchlist-as-output.md)                 | The watchlist is the output         | Accepted              |

@@ -54,12 +54,12 @@ entre iterações.
 - Só duas coisas sobrevivem legitimamente à iteração, e nenhuma é estado de domínio: a **sessão
   HTTP** (reutilizada por eficiência e para a instrumentação de contagem de chamadas) e a **flag de
   notificação de autenticação** já emitida, cuja limitação está descrita em
-  [ADR-007](./adr-007-politica-de-erros.md).
+  [ADR-007](./adr-007-error-policy.md).
 - `/tmp/last_success` (sinal de vida para o `HEALTHCHECK`) e o descritor do *lock* de execução são
   ficheiros **efémeros**, não estado de domínio: se desaparecerem, o comportamento do script é
   idêntico. Vivem em `/tmp` dentro do container, deliberadamente sem volume.
 - Nada de domínio é escrito em disco. A única escrita do script é na playlist, no servidor (ver
-  [ADR-003](./adr-003-reconciliacao-in-loco.md)).
+  [ADR-003](./adr-003-in-place-reconciliation.md)).
 
 ## Consequências
 

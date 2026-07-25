@@ -148,7 +148,7 @@ Um ADR regista uma decisão de **desenho**, não uma implementação. Escrever u
 - Se muda a **estratégia de escolha do episódio**
 - Se muda a **forma de emparelhamento** entre a Watchlist e a biblioteca
 - Se introduz **estado persistente** de qualquer tipo (o que contraria
-  [ADR-002](../decisions/adr-002-script-stateless.md) e precisa de justificação forte)
+  [ADR-002](../decisions/adr-002-stateless-script.md) e precisa de justificação forte)
 - Se muda a **versão fixada do `plexapi`**
 - Se muda a **política de erros** (o que é transitório, o que é configuração, o que notifica)
 - Se se sai da estrutura de ficheiro único
@@ -197,7 +197,7 @@ Vamos usar **X**.
 ```
 
 Um ADR que emenda outro declara-o no estado:
-`Aceite (emenda [ADR-005: Escolha do episódio](../decisions/adr-005-escolha-do-episodio.md))`.
+`Aceite (emenda [ADR-005: Escolha do episódio](../decisions/adr-005-choosing-the-episode.md))`.
 
 Reverter uma decisão **não** é apagar o ADR — é escrever um novo que a substitui e atualizar o estado do
 antigo.

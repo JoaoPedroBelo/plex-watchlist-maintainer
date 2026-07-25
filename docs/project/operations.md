@@ -1,257 +1,174 @@
-# Operação
+# Operations
 
-Runbook. O que ler, como ler, e o que fazer quando algo está estranho.
+Running this day to day, and what to do when it misbehaves. The container is meant to stay up: only a
+configuration error terminates it.
 
-O desenho ajuda: o script é *stateless*, não tem base de dados e qualquer falha de leitura deixa a playlist
-como está. Praticamente todos os problemas se resolvem a olhar para os logs e, no pior caso, a reiniciar o
-container. Não há estado para reparar.
-
-## Ler os logs
-
-O `docker logs` é a única interface de observabilidade. Não há ficheiros de log, não há volume, não há rotação
-para manter.
+## Reading the logs
 
 ```bash
-docker compose logs -f                              # acompanhar em tempo real
-docker compose logs --tail 200                      # as últimas 200 linhas
-docker compose logs | grep "resumo:"                # histórico de iterações
-docker compose logs | grep -E "WARNING|ERROR"       # só o que precisa de atenção
-docker compose logs | grep "^.*ERROR" -A 20         # erro com stack trace
-docker compose ps                                   # estado do healthcheck
+docker compose logs -f                      # follow
+docker compose logs | grep "summary:"        # one line per pass, months of history
+docker compose logs | grep "state=failed"    # only the failed passes
+docker compose ps                            # healthcheck state
 ```
 
-Formato de cada linha, com timestamp em **UTC** (sufixo `Z`, não a hora local do container):
+Timestamps are UTC with a `Z` suffix, never container local time. The logger name in brackets is
+always `watchlist`.
+
+## Reading the summary line
+
+### A completed pass
 
 ```
-2026-07-24T14:03:11Z INFO  [pendentes] resumo: watchlist=31 emparelhadas=28 pendentes=6 playlist=6 +1 -2 duracao=4.2s
+2026-07-25T15:41:46Z INFO  [watchlist] summary: watchlist=43 matched=177 pending=43 tracked=177 +0 -0 dropped=0 duration=39.5s
 ```
 
-O tamanho está limitado no compose (`json-file`, `max-size: 10m`, `max-file: 3`), senão os logs cresciam
-indefinidamente. São cerca de 30 MB de histórico, o que com uma iteração a cada 6 horas dá muitos meses.
+| Field       | Meaning                                                                        |
+| ----------- | ------------------------------------------------------------------------------ |
+| `watchlist` | Shows in the watchlist right now                                                |
+| `matched`   | Shows that got a verdict — the watchlist plus shows previously removed by the script |
+| `pending`   | Of those, how many still have something to watch                                 |
+| `tracked`   | Shows in the state file after the pass                                           |
+| `+N`        | Added back to the watchlist                                                      |
+| `-N`        | Removed from the watchlist                                                       |
+| `dropped`   | Forgotten because the user removed them by hand                                  |
+| `duration`  | Seconds for the whole pass                                                       |
 
-## Interpretar a linha de resumo
+`matched` being much larger than `watchlist` is normal and healthy: it means the script is still
+watching the shows it removed, so they can come back.
 
-É emitida em **todas** as iterações, mesmo quando nada muda — um container silencioso é indistinguível de um
-container morto.
+> [!IMPORTANT]
+> **`+N` and `-N` are the size of the plan, not confirmed writes.** A removal that fails with
+> `BadRequest` is logged at DEBUG and produces a line identical to a successful one. To prove a write
+> landed, read the watchlist back in the Plex app.
 
-### Iteração concluída
-
-```
-resumo: watchlist=31 emparelhadas=28 pendentes=6 playlist=6 +1 -2 duracao=4.2s
-```
-
-| Campo          | Significado                                                                              |
-| -------------- | ---------------------------------------------------------------------------------------- |
-| `watchlist`    | Séries lidas da Watchlist                                                                |
-| `emparelhadas` | Quantas dessas têm correspondência na biblioteca local, por GUID                          |
-| `pendentes`    | **Número de séries que contribuíram com um episódio** — não o total de episódios por ver  |
-| `playlist`     | Tamanho do conjunto desejado (normalmente igual a `pendentes`)                            |
-| `+N -M`        | Episódios adicionados e removidos nesta iteração                                          |
-| `duracao`      | Tempo total da iteração                                                                   |
-
-Leituras normais:
-
-- `watchlist=31 emparelhadas=28` — três séries da Watchlist ainda não estão no servidor. **Normal e esperado**,
-  registado em `INFO`, nunca `ERROR`.
-- `pendentes=6 playlist=6 +0 -0` seguido de `sem alterações` — o estado convergiu. É o que se deve ver na
-  maioria das iterações.
-- `+1 -2` — entrou um episódio novo e duas séries foram terminadas ou saíram da Watchlist.
-
-### Iteração não concluída
-
-Mantêm o prefixo `resumo:` de propósito, para o `grep` continuar a funcionar:
+### A pass that did not complete
 
 ```
-resumo: estado=falha motivo=servidor-inacessivel tentativas=3 duracao=95.1s
-resumo: estado=espera-auth restante=6h
+summary: state=failed reason=server-unreachable attempts=3 duration=95.1s
+summary: state=auth-wait remaining=6h
 ```
 
-Nestes casos a playlist **não foi tocada**. Uma playlist desatualizada é aceitável; uma playlist apagada por um
-timeout não é.
+| Slug                    | Meaning                                                          | Watchlist |
+| ----------------------- | ---------------------------------------------------------------- | --------- |
+| `server-unreachable`    | The server did not answer after 3 attempts                        | Untouched |
+| `watchlist-unreachable` | The watchlist read failed                                         | Untouched |
+| `partial-iteration`     | At least one show could not be evaluated                          | Untouched |
+| `removal-brake`         | The plan exceeded `MAX_REMOVALS_PER_RUN`, or would have emptied it | Untouched |
+| `unexpected-exception`  | A bug. Logged with a traceback; the loop survives                 | Untouched |
 
-Durante a espera longa de autenticação o script emite um sinal de vida por intervalo (sem repetir a
-notificação), para não haver 6 horas de silêncio a fazer parecer que o container morreu.
+Every one of them leaves the watchlist alone. That is the design, not luck.
 
-### Alterações efetivas
+## Healthcheck and `/tmp/last_success`
 
-Cada adição e remoção tem a sua linha, com título e `SxxEyy`:
+Only a successfully completed pass writes `/tmp/last_success`. `DRY_RUN` counts as success; a failed
+pass and the authentication wait do not.
 
-```
-2026-07-24T14:03:10Z INFO  [pendentes] + adicionado: Severance S02E04
-2026-07-24T14:03:10Z INFO  [pendentes] - removido: The Bear S03E10
-```
-
-Em `DRY_RUN=true` estas linhas aparecem exatamente iguais, mas **nenhuma escrita é executada**. É isto que
-torna o modo seco verificável.
-
-## Healthcheck e `/tmp/last_success`
-
-O script escreve o timestamp da última iteração **concluída com sucesso** em `/tmp/last_success`. O healthcheck
-é um script Python dentro da imagem que lê `INTERVAL_MINUTES` do ambiente em runtime e falha se esse ficheiro
-tiver mais de `3 × INTERVAL_MINUTES`.
-
-Regras exatas:
-
-- Iteração concluída com sucesso → escreve o ficheiro.
-- Iteração em `DRY_RUN` → conta como sucesso, escreve o ficheiro.
-- Iteração falhada → **não** escreve.
-- Espera longa de autenticação → **não** escreve. O container fica `unhealthy` depois de
-  `3 × INTERVAL_MINUTES`, o que é o comportamento pretendido: precisa de intervenção humana.
-- Ficheiro ausente durante o `start_period` do compose → **não** é `unhealthy`. Com o default de 6 horas a
-  primeira iteração pode demorar.
-
-Este ficheiro é efémero e **não é estado de domínio**: se desaparecer, o script funciona exatamente igual — só
-o healthcheck fica temporariamente pessimista.
+The healthcheck fails when that file is older than `3 x INTERVAL_MINUTES`, so `docker compose ps`
+shows `unhealthy` instead of a misleading `up`. A missing file during `start_period` is not unhealthy
+— the first pass legitimately takes a while.
 
 ```bash
-docker compose ps                                          # healthy / unhealthy / starting
-docker compose exec plex-pendentes cat /tmp/last_success   # ver o timestamp
+docker compose exec plex-watchlist-maintainer cat /tmp/last_success
 ```
 
-## Tabela sintoma → causa → ação
+## Symptom → cause → action
 
-| Sintoma                                                       | Causa provável                                                                                    | Ação                                                                                                                 |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `emparelhadas=0` com `watchlist>0`, e um `WARNING`             | A biblioteca não usa o agente `Plex TV Series`                                                     | Pedir ao admin para confirmar o agente. A playlist **não** é tocada neste caso, de propósito                          |
-| `emparelhadas` muito abaixo de `watchlist`                     | `TV_LIBRARY` aponta para a biblioteca errada, ou faltam séries no servidor                         | Correr `LOG_LEVEL=DEBUG DRY_RUN=true`: cada série não emparelhada tem uma linha com o GUID e o motivo                  |
-| Playlist vazia mas há séries por ver                           | `INCLUDE_SPECIALS=false` a excluir tudo, ou nenhum não-visto acima do último visto                 | `LOG_LEVEL=DEBUG`: ler o **motivo da exclusão** por série                                                             |
-| Playlist não aparece na app                                    | Conjunto desejado vazio → playlist apagada; ou `DRY_RUN=true` esquecido                            | Verificar `DRY_RUN` nos logs de arranque e o `pendentes=` da última linha de resumo                                    |
-| `ERROR` de token inválido, notificação, container vivo         | Token de conta expirado ou revogado                                                                | [Regenerar o token](#regenerar-o-token) — é a única manutenção prevista                                              |
-| `ERROR` de configuração, container parado, código de saída 4    | Variável em falta ou com valor inválido; `TV_LIBRARY` com um nome inexistente                       | Corrigir o `.env` e `docker compose up -d --force-recreate`. A mensagem identifica a variável                          |
-| Container reinicia em ciclo rápido                             | Erro de configuração com `restart: unless-stopped`                                                 | Ler o `ERROR`, corrigir o `.env`. Considerar `restart: on-failure:3` para tornar isto óbvio                            |
-| `WARNING` repetido de servidor inacessível                     | Servidor desligado, rede em baixo, ligação via relay a falhar                                      | Nada a fazer: 3 tentativas (5s, 15s, 45s) e tenta na iteração seguinte, com a playlist intacta                        |
-| `unhealthy` no `docker compose ps`                             | Nenhuma iteração com sucesso há mais de `3 × INTERVAL_MINUTES`                                     | Ver os logs. Espera de autenticação e falhas consecutivas são as duas causas normais                                  |
-| `unhealthy` logo após arrancar                                  | `start_period` curto para o `INTERVAL_MINUTES` configurado                                          | Aumentar o `start_period` no compose acima da duração esperada da primeira iteração                                   |
-| `WARNING` de iteração acima de 60 s                             | Ligação via relay, biblioteca grande, ou `LOG_LEVEL=DEBUG` (mais chamadas, por desenho)             | Definir `PLEX_BASEURL` com o IP local do servidor para evitar o relay; voltar a `INFO`                                |
-| `ERROR` "playlist é smart"                                      | Existe uma playlist smart com o `PLAYLIST_NAME` configurado                                        | O script não toca nela, de propósito. Renomear a playlist na app ou mudar `PLAYLIST_NAME`                             |
-| `ERROR` de playlists homónimas, com `ratingKey` listados        | Existem duas ou mais playlists com o mesmo título                                                  | Resolver à mão na app: apagar ou renomear a que não interessa. O script não escolhe por ti                            |
-| `WARNING` antes de se apropriar da playlist                     | A playlist existente tem itens que não são episódios                                               | Confirmar que é mesmo a playlist do script. Se não for, mudar `PLAYLIST_NAME`                                        |
-| `WARNING` de série duplicada na biblioteca                      | O mesmo GUID em dois itens ou em duas secções configuradas                                          | O script usa a que tem mais episódios. Pedir ao admin para limpar o duplicado                                        |
-| `sem alterações` mas a playlist parece mal ordenada             | A ordem só é aplicada na criação; a reconciliação in loco não a mantém                              | Comportamento esperado. A ordem é cosmética e reordenar violaria "sem alterações → zero escritas"                     |
-| Cada iteração escreve, mesmo sem nada mudar                     | Playlists homónimas a alternar, ou uma reordenação indevida                                        | Verificar se existe mais de uma playlist com o título; ler os `+`/`-` para ver o que oscila                            |
-| `WARNING` de falha parcial e nenhuma escrita                     | Pelo menos uma série falhou a avaliação após retentativas                                          | Correto e deliberado: a reconciliação aborta para não remover episódios por falta de dados. Converge na iteração seguinte |
-| `playlist vazia confirmada na próxima iteração`                  | O conjunto desejado ficou vazio uma vez                                                             | Nada. É a salvaguarda contra apagar a playlist por um glitch. Se a segunda iteração confirmar, apaga                  |
-| A série saiu da Watchlist sozinha                                | Foi marcada como vista **manualmente** ao nível da série                                            | Comportamento do Plex, não do script. Voltar a adicionar à Watchlist                                                  |
-| O pin da barra lateral deixou de funcionar                       | A playlist foi apagada (zero pendentes) e recriada mais tarde com outro `ratingKey`                  | Inevitável neste caso. Refixar. Fora deste caso o pin sobrevive, porque a reconciliação é in loco                     |
-| Nada nos logs há horas, sem `unhealthy`                          | O `INTERVAL_MINUTES` é longo (default 360 = 6 horas)                                                | Normal. Confirmar com `docker compose exec plex-pendentes cat /tmp/last_success`                                      |
-| `INFO` "outra execução em curso, a sair"                          | Duas execuções em simultâneo; a segunda não conseguiu o lock                                        | Normal e correto. Sai com código 0, não é erro                                                                        |
+| Symptom                                                    | Likely cause                                                                  | Action                                                                                          |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `matched=0` with `watchlist>0`, plus a WARNING              | The token is a server token, or the library does not use the `Plex TV Series` agent | Nothing is written in this state, deliberately. Check the token first — it is the usual cause |
+| `matched` far below `watchlist`                             | `TV_LIBRARY` points at the wrong library, or shows are missing from the server  | `LOG_LEVEL=DEBUG DRY_RUN=true`: every unmatched show gets a line with its GUID and the reason    |
+| A show you have not finished got removed                    | Watch state is not syncing, or the wrong copy of a duplicated show was judged   | Check `Sync Watch State and Ratings`. Look for the duplicate-progress WARNING                    |
+| A show you finished is still in the watchlist                | Not yet re-checked, or specials are counting as unwatched                       | The watch poll should catch it within `POLL_MINUTES`. Otherwise `LOG_LEVEL=DEBUG` for the verdict |
+| A show the script removed never came back                   | The state file was lost                                                        | Unrecoverable by the script: without the record, its removal is indistinguishable from yours. Re-add by hand |
+| `ERROR` about the brake, nothing written                    | The plan would remove more than `MAX_REMOVALS_PER_RUN`, or all of them          | **Do not just raise the limit.** Run `DRY_RUN=true` and read the list first — this is the guard working |
+| `ERROR` invalid token, notification, container still alive   | The account token expired or was revoked                                       | [Regenerate the token](#regenerating-the-token) — the only expected maintenance                  |
+| `ERROR` configuration, container stopped, exit code 4        | A missing or invalid variable; `TV_LIBRARY` naming something that does not exist | Fix `.env`, then `docker compose up -d --force-recreate`. The message names the variable         |
+| Container restarts in a fast loop                            | A configuration error combined with `restart: unless-stopped`                   | Read the ERROR and fix `.env`. Consider `restart: on-failure:3` to make it obvious               |
+| Repeated WARNING about the server being unreachable          | Server down, network down, or the relay failing                                 | Nothing to do: 3 attempts (5/15/45 s) and it retries next pass, watchlist intact                |
+| `ERROR` suspected authentication after 3 passes              | The watchlist read keeps failing while the server is reachable                  | Treat as a bad token. Discover does not reliably answer 401, which is why this heuristic exists  |
+| `unhealthy` in `docker compose ps`                           | No successful pass for more than `3 x INTERVAL_MINUTES`                        | Read the logs. Authentication wait and consecutive failures are the two normal causes           |
+| `unhealthy` right after starting                             | `start_period` too short for the configured interval                           | Raise `start_period` above the expected first-pass duration                                     |
+| WARNING about a slow iteration                               | Relay connection, large library, or `LOG_LEVEL=DEBUG` (more calls, by design)   | Set `PLEX_BASEURL` to the server's local IP to avoid the relay; go back to `INFO`               |
+| WARNING about a duplicated show                              | The same GUID in two items or two configured sections                          | The script picks the copy with the most episodes. It only warns when that copy has *less* progress than another, because then the verdict may be wrong |
+| WARNING about a partial failure, nothing written             | At least one show failed evaluation after retries                             | Correct and deliberate. It converges on the next pass                                           |
+| A show left the watchlist on its own, `dropped=1`             | It was marked watched **manually at show level**                               | Plex's own behaviour, not this script's. Under rule 3 that reads as a hand-removal, so it is forgotten. Re-add it |
+| Nothing in the logs for hours, but not `unhealthy`           | A long `INTERVAL_MINUTES` and nothing being watched                           | Normal. Confirm with `cat /tmp/last_success`                                                     |
+| `INFO` another run is in progress, exiting                    | Two runs at once; the second could not take the lock                          | Normal and correct. Exits 0; not an error                                                        |
 
-## Diagnóstico com DRY_RUN
+## Diagnosing with DRY_RUN
 
-O modo seco é a primeira ferramenta de qualquer investigação. Calcula tudo, regista exatamente o que faria, e
-**não executa nenhuma escrita**.
+`DRY_RUN=true` is the first move for any investigation, not the last. It works everything out and
+writes nothing, so it is safe to run alongside the real container — the `flock` stops them fighting,
+so stop the container first if you want the dry run to actually execute.
 
 ```bash
-# Uma passagem de diagnóstico, sem tocar na playlist a correr
-docker compose run --rm -e DRY_RUN=true -e LOG_LEVEL=DEBUG plex-pendentes
-```
-
-Ou, no container principal, temporariamente:
-
-```bash
+docker compose stop
 DRY_RUN=true LOG_LEVEL=DEBUG docker compose up
 ```
 
-O que o `DEBUG` acrescenta, por cada série da Watchlist, uma linha com: título, GUID, método de emparelhamento
-usado (`guid` / id externo), `ratingKey` encontrado, total de episódios, nº não vistos, episódio mais alto
-visto, episódio escolhido, e o **motivo da exclusão quando não entra**.
+At DEBUG, each show produces one line:
 
-O motivo da exclusão é o campo mais importante do `DEBUG`. É o que transforma "a minha série não aparece" numa
-linha de log em vez de uma sessão de leitura de código. Motivos possíveis:
+```
+The Bear | guid=plex://show/... | matched=guid | ratingKey=12345 | episodes=28 | watched=28 | all watched
+```
 
-| Motivo registado                                       | Significado                                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `sem correspondencia na biblioteca`                    | O GUID não existe em nenhuma secção configurada. Normal se a série não está no servidor |
-| `sem episodios nao vistos`                             | Tudo visto. A série não entra                                                     |
-| `sem episodios pendentes acima do ultimo visto`        | Só há não-vistos com numeração inferior ao último visto — tipicamente uma revisão   |
-| `onDeck recuou abaixo do ultimo visto, a usar numeracao` | O servidor sugeriu um episódio antigo e o script descartou-o. É o critério 16 a funcionar |
-| `special descartado (INCLUDE_SPECIALS=false)`          | O On Deck era um episódio da temporada 0                                          |
-| `fora das seccoes configuradas`                        | O GUID emparelhou, mas noutra biblioteca que não está em `TV_LIBRARY`               |
+That answers "why was this show removed?" without reading any code. If the answer is not in that
+line, the bug is the missing log.
 
-Em `DEBUG` o número de chamadas à API é **maior por desenho**, e o `DEBUG` também regista o nº de chamadas e a
-duração de cada fase. Uma iteração em `DEBUG` demorar mais do que em `INFO` é esperado, não um problema.
+## Regenerating the token
 
-Nota de segurança: mesmo em `DEBUG` o logger do `plexapi` **não** sobe acima de `WARNING`, e o filtro de redação
-substitui `X-Plex-Token=<valor>` por `X-Plex-Token=***` em tudo. Se aparecer um token nos logs, é um bug grave —
-rodar o token e corrigir o filtro.
-
-## Regenerar o token
-
-**É a única manutenção prevista.** Os tokens do Plex não expiram por calendário, mas há relatos de invalidação
-periódica no endpoint da Watchlist.
-
-Sintoma: `ERROR` de autenticação, **uma** notificação, o container continua vivo, a playlist intacta, e linhas
-`resumo: estado=espera-auth restante=6h`.
+The only expected maintenance, roughly twice a year.
 
 ```bash
-# 1. Confirmar que é mesmo autenticação
-docker compose logs | grep -E "ERROR|espera-auth" | tail -20
+# 1. Confirm it really is authentication
+docker compose logs | grep -i "authentication\|auth-wait\|auth-suspected"
 
-# 2. Obter um token de conta novo
-#    Procedimento em docs/project/setup.md, secção "Obter o token de conta"
+# 2. Get a new account token
+#    Procedure in docs/project/setup.md, "Get an account token"
 
-# 3. Atualizar o .env
-$EDITOR .env
+# 3. Update .env
 
-# 4. Recriar o container para ler o novo valor
+# 4. Recreate the container so it reads the new value
 docker compose up -d --force-recreate
 
-# 5. Confirmar
+# 5. Confirm
 docker compose logs -f
 ```
 
-O passo 4 é `--force-recreate` e não `restart` porque as variáveis de ambiente são lidas na criação do
-container.
+An `.env` change needs `--force-recreate`: the environment is fixed at container creation, so a plain
+`restart` keeps the old token. Under Watchtower the same applies — it copies the existing container's
+environment forward.
 
-Notas:
-
-- A notificação de autenticação é enviada **uma única vez**, mas a flag vive em memória — logo **reinicia com o
-  container**. Um reinício pode gerar uma segunda notificação para o mesmo problema. É uma limitação aceite: a
-  alternativa era persistir estado, e este projeto não persiste estado.
-- A espera de 6 horas é uma constante do código, independente de `INTERVAL_MINUTES`. Não é preciso mexer no
-  intervalo para acelerar a recuperação — recriar o container resolve na hora.
-- A flag de "já notifiquei" só é marcada quando o POST do webhook devolve 2xx. Uma falha do webhook é `WARNING`
-  e nunca fatal, e não consome a notificação.
-
-## Parar, arrancar, reiniciar
+## Stopping, starting, restarting
 
 ```bash
-docker compose stop            # paragem limpa: SIGTERM, o script sai com código 0
-docker compose start
-docker compose restart
-docker compose up -d --force-recreate    # depois de mudar o .env
-docker compose down            # parar e remover o container
+docker compose up -d                  # start
+docker compose restart                # restart, same configuration
+docker compose up -d --force-recreate  # recreate, picks up .env changes
+docker compose down                    # stop and remove; the state volume survives
+docker compose down -v                 # stop and remove INCLUDING the state volume
 ```
 
-A paragem é limpa por desenho: o script instala handlers para `SIGTERM` e `SIGINT` que levantam uma flag, e
-dorme em fatias curtas em vez de um `sleep` de 6 horas. Sem isso, o Python como PID 1 **ignora** o `SIGTERM`
-(não há disposições por omissão dos sinais para PID 1), o `docker stop` esperava 10 segundos e depois fazia
-`SIGKILL` — potencialmente a meio de uma sequência `addItems` / `removeItems`. O compose também define
-`init: true`.
+> `down -v` deletes the state file. Every show the script removed then becomes indistinguishable from
+> a hand-removal, and none of them will ever come back. There is almost never a reason to do this.
 
-Se ainda assim o container for morto a meio de uma escrita, a playlist pode ficar num estado intermédio. **Não
-há nada a reparar:** a reconciliação não é atómica, mas a convergência é garantida pela iteração seguinte, que
-recalcula tudo do zero. É exatamente isto que o desenho *stateless* compra.
+`SIGTERM` is handled, and the wait happens in short slices, so `docker stop` completes in seconds
+rather than hitting the grace period and being killed mid-write.
 
-Sobre o lock: é um `fcntl.flock(LOCK_EX | LOCK_NB)` sobre um descritor mantido aberto durante toda a vida do
-processo. O kernel liberta o lock quando o processo morre, seja como for que morra — não há locks órfãos a
-bloquear o arranque, nem depois de um `SIGKILL`. Se o lock estiver tomado, a segunda execução regista
-`outra execução em curso, a sair` e sai com **código 0**, que não é erro.
+## Exit codes
 
-## Códigos de saída
+| Code | Meaning                                                                     |
+| ---- | --------------------------------------------------------------------------- |
+| `0`  | Clean stop (signal), or another run already holds the lock                    |
+| `4`  | Configuration error. The only non-zero code, and the only reason it terminates |
 
-| Código | Significado                                                                      |
-| ------ | -------------------------------------------------------------------------------- |
-| `0`    | Paragem limpa (`SIGTERM` / `SIGINT`), ou saída por lock já tomado                 |
-| `4`    | Erro de configuração. Nada vai mudar sem intervenção; o container fica parado     |
+Everything else — bad token, server down, bugs — is logged and retried. A container that exited 4 is
+telling you it needs a human.
 
-Não há outros. Erros transitórios, de autenticação e exceções inesperadas **não** terminam o processo.
+## What this runbook does not cover
 
-## O que este runbook não cobre
-
-Porque não existe:
-
-- Backup e restauro. Não há dados. O conjunto desejado é recalculado do zero em cada iteração.
-- Migrações. Não há esquema.
-- Limpeza de disco. Só os logs, e esses estão limitados no compose.
-- Escalar. Um utilizador, um container, uma playlist.
+- Plex server administration. If the metadata agent or the watch-state sync setting is wrong, that is
+  the admin's console, not this container.
+- Recovering a watchlist. There is no backup. `DRY_RUN` and `MAX_REMOVALS_PER_RUN` are the safety net,
+  and they only work before the fact.

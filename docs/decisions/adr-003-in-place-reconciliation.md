@@ -64,7 +64,7 @@ conteúdo.
   genuinamente vazia **ou** emparelhadas > 0 sem pendentes), **e** duas iterações consecutivas com
   conjunto desejado vazio (na primeira registando `playlist vazia confirmada na proxima iteracao`),
   **e** a salvaguarda de primeira adopção. As quatro condições estão em
-  [ADR-007](./adr-007-politica-de-erros.md) e em §4 da spec. Uma implementação que apague à primeira
+  [ADR-007](./adr-007-error-policy.md) e em §4 da spec. Uma implementação que apague à primeira
   iteração vazia é o *bug* que a v1.1 da spec corrigiu.
 - **A ordem das escritas é `removeItems` → `reload()` → `addItems` → `reload()` por omissão**, com uma
   **excepção obrigatória**. A ordem é *load-bearing*, não incidental, e cada uma das duas tem o seu
@@ -93,7 +93,7 @@ conteúdo.
 - A criação usa `Playlist.create(...)` sem `smart=True`, cujo caminho por omissão envia `smart=0`
   explícito. **Nunca criar playlists smart** e nunca tocar numa playlist smart existente: `addItems`
   e `removeItems` levantam `BadRequest` do lado do cliente e o caso é tratado como erro de
-  configuração ([ADR-007](./adr-007-politica-de-erros.md)).
+  configuração ([ADR-007](./adr-007-error-policy.md)).
 - `Playlist.create` levanta `BadRequest` com lista vazia. O caso "zero pendentes e playlist
   inexistente" é um no-op silencioso, não um erro.
 - A resolução da playlist por nome usa a semântica de `plex.playlist(PLAYLIST_NAME)` — igualdade
@@ -104,7 +104,7 @@ conteúdo.
   objectivo aqui é precisamente contar: se existir mais do que uma playlist com o título exacto, é erro
   de configuração e não se toca em nenhuma.
 - Toda a escrita passa por uma **única função** de reconciliação, para que trocar o destino seja uma
-  alteração local — ver [ADR-008](./adr-008-destino-playlist-vs-lists.md).
+  alteração local — ver [ADR-008](./adr-008-playlist-as-output.md).
 
 ## Consequências
 

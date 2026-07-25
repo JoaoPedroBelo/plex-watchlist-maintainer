@@ -124,7 +124,7 @@ loop simply falls back to waiting out the interval.
 ## Failure handling
 
 Four categories, and they behave differently on purpose. See
-[ADR-007](../decisions/adr-007-politica-de-erros.md).
+[ADR-007](../decisions/adr-007-error-policy.md).
 
 | Category      | Example                          | Response                                                  |
 | ------------- | -------------------------------- | --------------------------------------------------------- |
@@ -157,6 +157,6 @@ server reachable are therefore reclassified as suspected authentication.
 - **No web interface, no API, no exposed ports.** The script is a client.
 - **No playlist.** Removed with the v1 design; see [ADR-010](../decisions/adr-010-watchlist-as-output.md).
 - **No episode selection.** The only question is whether anything is unwatched.
-- **No cron.** The loop is the entrypoint; see [ADR-006](../decisions/adr-006-loop-no-entrypoint.md).
-- **No title matching, ever.** GUID only; see [ADR-004](../decisions/adr-004-emparelhamento-por-guid.md).
+- **No cron.** The loop is the entrypoint; see [ADR-006](../decisions/adr-006-loop-in-the-entrypoint.md).
+- **No title matching, ever.** GUID only; see [ADR-004](../decisions/adr-004-matching-by-guid.md).
 - **No automatic backup of the watchlist.** `DRY_RUN` and `MAX_REMOVALS_PER_RUN` are the safety net.

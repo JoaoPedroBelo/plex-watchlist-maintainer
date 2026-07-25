@@ -31,7 +31,7 @@ O loop persistente tem, no entanto, duas consequências que a spec original não
 que `restart: unless-stopped` transforma qualquer terminação em erro num **ciclo de reinícios**: com
 um token inválido, o container reiniciaria de segundos a segundos, a inundar os logs e a martelar a
 API da Plex. Isso obriga a uma política de erros explícita, registada em
-[ADR-007](./adr-007-politica-de-erros.md). A segunda é que, como PID 1 num container, o Python não
+[ADR-007](./adr-007-error-policy.md). A segunda é que, como PID 1 num container, o Python não
 aplica as disposições por omissão dos sinais: sem *handler* explícito, **SIGTERM é ignorado**. Com o
 processo a dormir 6 horas, `docker stop` espera 10 segundos e faz SIGKILL — potencialmente a meio de
 uma sequência `addItems`/`removeItems`.
@@ -87,12 +87,12 @@ O script é um **loop no próprio processo do entrypoint**: executa uma iteraç�
 
 - Um processo de vida longa acumula os problemas dos processos de vida longa: fugas de memória,
   sessões HTTP obsoletas, objectos com estado preso ao momento do `fetch`. É por isso que
-  [ADR-002](./adr-002-script-stateless.md) obriga a refazer todas as leituras em cada iteração.
+  [ADR-002](./adr-002-stateless-script.md) obriga a refazer todas as leituras em cada iteração.
 - O agendamento é por **intervalo desde o fim da iteração anterior**, não por hora fixa. As execuções
   vão derivando ao longo dos dias, e não há forma de dizer "todos os dias às 7h" sem código
   adicional.
 - Alterar `INTERVAL_MINUTES` exige recriar o container; não há recarregamento de configuração.
 - O loop persistente é o que torna obrigatória a política de erros de
-  [ADR-007](./adr-007-politica-de-erros.md): sem ela, `restart: unless-stopped` converte qualquer
+  [ADR-007](./adr-007-error-policy.md): sem ela, `restart: unless-stopped` converte qualquer
   erro num ciclo de reinícios.
 - O sono em fatias e os *handlers* de sinal são complexidade que o `cron` daria de graça.

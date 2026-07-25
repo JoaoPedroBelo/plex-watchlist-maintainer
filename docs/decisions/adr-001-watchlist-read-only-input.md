@@ -36,7 +36,7 @@ As alternativas consideradas foram:
   utilizador a editar configuração e a reiniciar o container para seguir uma série nova, o que
   contraria o requisito central de §1. Duplica uma lista que já existe no Plex e que fica
   imediatamente dessincronizada. Introduz estado persistente de domínio, proibido por
-  [ADR-002](./adr-002-script-stateless.md).
+  [ADR-002](./adr-002-stateless-script.md).
 - **Collections do servidor como entrada**: rejeitada. As collections no Plex são por **servidor**,
   não por utilizador — alterá-las mudaria a biblioteca de todos os membros. Além disso o utilizador
   deste projecto não é admin do servidor e não as pode criar. As playlists, ao contrário, são por
@@ -53,10 +53,10 @@ escreve, em nenhuma circunstância.
   acidente.
 - Entrada e saída ficam em objectos distintos: a Watchlist entra, a playlist `PLAYLIST_NAME` sai.
   A escolha desse destino de saída está registada em
-  [ADR-008](./adr-008-destino-playlist-vs-lists.md) e a mecânica da escrita em
-  [ADR-003](./adr-003-reconciliacao-in-loco.md).
+  [ADR-008](./adr-008-playlist-as-output.md) e a mecânica da escrita em
+  [ADR-003](./adr-003-in-place-reconciliation.md).
 - Se a leitura da Watchlist falhar, a iteração é abandonada e a playlist **não é tocada** (ver
-  [ADR-007](./adr-007-politica-de-erros.md)). Uma playlist desactualizada é aceitável; uma playlist
+  [ADR-007](./adr-007-error-policy.md)). Uma playlist desactualizada é aceitável; uma playlist
   destruída por um `timeout` não é.
 - O script é indiferente à opção `Sync Watch State and Ratings` do servidor, precisamente porque
   nunca escreve na Watchlist. Se o Plex remover alguma coisa por sua iniciativa, o script deixa de a

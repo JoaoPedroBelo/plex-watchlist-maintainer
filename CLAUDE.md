@@ -27,7 +27,7 @@ Plex Watchlist  <──(read + write)──>  script  <──(read)──  Plex 
 - **Input** — `account.watchlist(libtype="show")` on `plex.tv` (the *Discover* service).
 - **Matching** — `plex.library.search(guid=item.guid, libtype=item.type)`, then filter the results by
   `librarySectionID` against the configured sections. The query is server-global; the filter is what
-  restricts it. See [ADR-004](./docs/decisions/adr-004-emparelhamento-por-guid.md).
+  restricts it. See [ADR-004](./docs/decisions/adr-004-matching-by-guid.md).
 - **The verdict** — "does this show have anything left to watch?", answered from `leafCount` /
   `viewedLeafCount`, which cost no extra request. With specials excluded those counters include
   season 0 and cannot be trusted, so the episodes are read instead.
@@ -38,7 +38,7 @@ Plex Watchlist  <──(read + write)──>  script  <──(read)──  Plex 
   distinguishes the script's removals from the user's.
 - **Loop** — in the entrypoint, no cron. Between full passes it polls a cheap watch-history check
   every `POLL_MINUTES`; a positive answer triggers a pass immediately. See
-  [ADR-006](./docs/decisions/adr-006-loop-no-entrypoint.md) and
+  [ADR-006](./docs/decisions/adr-006-loop-in-the-entrypoint.md) and
   [ADR-009](./docs/decisions/adr-009-watch-check.md).
 
 ## Commands

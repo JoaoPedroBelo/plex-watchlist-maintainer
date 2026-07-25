@@ -60,7 +60,7 @@ the rest of `INTERVAL_MINUTES`.
 - **No retries on the check.** `with_retries` backs off 5/15/45 s: applied here it would stretch a
   one-minute tick to 65 s and log three warnings a minute against a server that is down, in order to
   speed up something the scheduled pass does anyway.
-- **The check does not feed the error policy** of [ADR-007](./adr-007-politica-de-erros.md). A 401
+- **The check does not feed the error policy** of [ADR-007](./adr-007-error-policy.md). A 401
   here neither counts towards the authentication suspicion heuristic nor notifies: the scheduled pass
   is what classifies errors, and it classifies them properly.
 - **The watermark advances on every pass**, successful or not, and is taken *before* the pass starts.

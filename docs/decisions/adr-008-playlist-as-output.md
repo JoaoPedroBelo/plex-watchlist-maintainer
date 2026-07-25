@@ -12,7 +12,7 @@ Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 
 ## Contexto
 
-[ADR-001](./adr-001-watchlist-somente-leitura.md) separa entrada e saída e obriga a escolher um
+[ADR-001](./adr-001-watchlist-read-only-input.md) separa entrada e saída e obriga a escolher um
 objecto de saída distinto da Watchlist. A escolha é menos óbvia do que parece, porque o utilizador
 deste projecto **não é admin** do servidor: o acesso é partilhado e pode terminar.
 
@@ -35,7 +35,7 @@ As alternativas consideradas foram:
 - **Lists de conta (abril de 2026)**: preferível no papel, mas **não verificável** neste momento. Não
   se sabe se estão disponíveis na conta do utilizador, se aceitam episódios individuais, se têm API
   pública, nem se essa API permite reconciliação incremental sem perder a identidade do objecto
-  (requisito de [ADR-003](./adr-003-reconciliacao-in-loco.md)). Construir sobre isto agora seria
+  (requisito de [ADR-003](./adr-003-in-place-reconciliation.md)). Construir sobre isto agora seria
   construir sobre um pressuposto.
 - **Um destino fora do Plex** (ficheiro, página web, app própria): rejeitada. Contraria o objectivo do
   projecto, que é ver a lista **dentro** do Plex, no mesmo sítio onde se vê o conteúdo. Está fora de
@@ -92,14 +92,14 @@ função de escrita.
 **Negativas:**
 
 - **A playlist vive no servidor do admin.** Se o acesso terminar, a saída desaparece — e não há cópia,
-  porque o script não guarda estado ([ADR-002](./adr-002-script-stateless.md)). O lado bom é que basta
+  porque o script não guarda estado ([ADR-002](./adr-002-stateless-script.md)). O lado bom é que basta
   voltar a correr o script contra outro servidor.
 - Depende de o utilizador não-proprietário poder escrever playlists neste servidor, um pressuposto
   **não verificado** (spec, Anexo C) que só se resolve contra o servidor real.
 - A playlist é apagada quando não há nada pendente, e nesse caso o pin quebra
-  ([ADR-003](./adr-003-reconciliacao-in-loco.md)).
+  ([ADR-003](./adr-003-in-place-reconciliation.md)).
 - Sabe-se que existe provavelmente um destino melhor e está-se a construir sobre o pior, com a dívida
   técnica assumida e datada nesta ADR.
 - O Plex permite várias playlists com o mesmo título para o mesmo utilizador; o caso ambíguo tem de
   ser tratado como erro de configuração em vez de resolvido por adivinhação
-  ([ADR-007](./adr-007-politica-de-erros.md)).
+  ([ADR-007](./adr-007-error-policy.md)).

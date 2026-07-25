@@ -54,7 +54,7 @@ O emparelhamento é feito por **consulta *server-side* por GUID**, com filtro po
   erro de escrita do utilizador e tem de ser visível. Zero secções de tipo `show` na autodetecção é
   igualmente erro de configuração. Ambos só são classificados como tal **depois** de a ligação ao
   servidor ter tido sucesso — servidor inacessível é transitório e nunca gera código 4. Ver
-  [ADR-007](./adr-007-politica-de-erros.md).
+  [ADR-007](./adr-007-error-policy.md).
 - Se mais do que um item da biblioteca casar com o mesmo GUID (duplicados reais, na mesma secção ou
   em secções diferentes), escolher o que tem **mais episódios** e registar WARNING com os
   `ratingKey` e a secção de cada candidato.
@@ -100,4 +100,4 @@ Este emparelhamento é fiável por construção porque o pré-requisito 3 da spe
   migrada de agente, correspondência manual mal feita) simplesmente não aparece, e o utilizador só
   descobre o motivo em `LOG_LEVEL=DEBUG`.
 - O número de chamadas cresce linearmente com o tamanho da Watchlist a cada iteração, porque não há
-  cache de emparelhamentos ([ADR-002](./adr-002-script-stateless.md)).
+  cache de emparelhamentos ([ADR-002](./adr-002-stateless-script.md)).

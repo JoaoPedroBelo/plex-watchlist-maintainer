@@ -6,7 +6,7 @@ Aceite
 
 ## Contexto
 
-O script é um loop persistente com `restart: unless-stopped` ([ADR-006](./adr-006-loop-no-entrypoint.md)).
+O script é um loop persistente com `restart: unless-stopped` ([ADR-006](./adr-006-loop-in-the-entrypoint.md)).
 Nessa configuração, a forma como se trata um erro tem consequências desproporcionadas: terminar o
 processo em erro provoca um ciclo de reinícios. Com um token inválido, isso significa reiniciar de
 segundos a segundos indefinidamente, a inundar os logs e a martelar a API da Plex — um comportamento
@@ -90,7 +90,7 @@ Notas operacionais que fazem parte da decisão:
   confundidas na implementação: mudar o intervalo não deve mudar a espera de autenticação.
 - A flag "já notifiquei" vive **em memória**, logo reinicia com o container: um reinício pode gerar uma
   segunda notificação do mesmo problema. É uma limitação aceite, consequência directa de
-  [ADR-002](./adr-002-script-stateless.md); persistir a flag exigiria estado de domínio.
+  [ADR-002](./adr-002-stateless-script.md); persistir a flag exigiria estado de domínio.
 - O webhook é ele próprio uma chamada de rede: `timeout` curto (5 s de ligação e de leitura), no
   máximo 2 tentativas, falha registada em WARNING e **nunca fatal**. A flag de "notificado" só é
   marcada quando o POST devolve 2xx — se fosse marcada ao tentar, uma falha do Home Assistant faria o
