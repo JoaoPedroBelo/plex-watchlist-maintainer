@@ -6,9 +6,8 @@ output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 
 > [!IMPORTANT]
 > The project was redesigned. Version 1 kept the watchlist read-only and maintained a separate
-> playlist of next-unwatched episodes. Documents describing that design are marked, and are kept as a
-> record rather than rewritten: the functional spec, the implementation plan, and ADRs 001, 002, 003,
-> 005 and 008. **Do not read them as current behaviour.**
+> playlist of next-unwatched episodes. ADRs 001, 002, 003, 005 and 008 describe that design and are
+> marked as superseded rather than rewritten. **Do not read them as current behaviour.**
 
 ## Map
 
@@ -17,8 +16,6 @@ output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 | [`architecture/`](./architecture/) | How the pieces fit together, the iteration cycle, topology and sequence diagrams |
 | [`decisions/`](./decisions/)       | Architecture Decision Records (ADR-001 … ADR-010)                                |
 | [`project/`](./project/)           | Setup, contributing, coding standards, operations runbook                        |
-| [`plans/`](./plans/)               | Historical: the task-by-task v1 implementation plan                              |
-| [`specs/`](./specs/)               | Historical: the v1 functional spec and the corrections applied to it             |
 
 ## Start here
 

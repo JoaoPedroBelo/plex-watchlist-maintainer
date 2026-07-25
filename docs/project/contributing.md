@@ -25,8 +25,7 @@ have a server, `DRY_RUN=true` is the only safe way to point the code at it.
 1. **Read `CLAUDE.md`.** It holds the domain invariants. They are short, and each one corresponds to a
    way this program can destroy data.
 2. **Check the ADRs**, and check their **status**: five of the ten are superseded. `docs/README.md` has
-   the index. The spec under `docs/specs/` and the plan under `docs/plans/` describe version 1 and are
-   historical — do not design from them.
+   the index. The superseded ones describe version 1 — do not design from them.
 3. **Work out whether you need an ADR** (see below).
 4. **Never assert `plexapi` behaviour from memory.** Read the installed 4.18.2 source and cite
    `file:line`. The original spec was wrong about this API more than once, and each mistake was a bug.
@@ -137,9 +136,8 @@ the negatives are what the next person needs when they come to supersede it.
 
 ## Language
 
-- **English** for all prose, documentation, comments, log messages and identifiers.
-- The historical documents under `docs/specs/` and `docs/plans/` are in European Portuguese and are
-  deliberately left that way. Do not translate them.
+- **English** for all prose, documentation, comments, log messages and identifiers. The project was
+  written in European Portuguese and translated when it was published; there is no Portuguese left.
 - The superseded ADRs are in English, but their bodies describe the v1 design. Do not edit them to agree
   with the current code — superseding means marking, not rewriting.
 - Log timestamps in UTC with a `Z` suffix.

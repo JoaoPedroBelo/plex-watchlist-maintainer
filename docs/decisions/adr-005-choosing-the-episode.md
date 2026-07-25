@@ -16,7 +16,7 @@ For every matched show, the script has to choose **one** episode: the one that r
 point of progress in that show. It is the central product decision and the one the original spec
 handled contradictorily.
 
-The [spec, §5.1](../specs/spec-plex-pending.md) mandates using `show.onDeck()` — the On Deck episode
+The v1 spec, §5.1 mandates using `show.onDeck()` — the On Deck episode
 computed *by the server*, the same one the user sees in Continue Watching — and, as a fallback when it
 returns `None`, the first element of `show.unwatched()` sorted by (season, episode). The stylistic
 justification is strong: it eliminates the "highest-numbered watched episode" logic, which was the

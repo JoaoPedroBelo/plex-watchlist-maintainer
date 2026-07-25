@@ -8,10 +8,10 @@ Produce a plan before writing any code. In this project the **accepted ADRs and 
 source of truth**, and every design decision is recorded — code that contradicts an accepted ADR
 without superseding it is a defect even if it works.
 
-> The functional spec under `docs/specs/` and the plan under `docs/plans/` describe **version 1**,
-> whose design was replaced. They are historical records, deliberately left unchanged. **Do not plan
-> from them.** Start from [ADR-010](../../docs/decisions/adr-010-watchlist-as-output.md), which
-> describes the current design, and from `CLAUDE.md`.
+> ADRs 001, 002, 003, 005 and 008 describe **version 1**, whose design was replaced. They are marked
+> as superseded and kept as a record. **Do not plan from them.** Start from
+> [ADR-010](../../docs/decisions/adr-010-watchlist-as-output.md), which describes the current design,
+> and from `CLAUDE.md`.
 
 ## Process
 

@@ -13,7 +13,7 @@ Superseded by [ADR-010](./adr-010-watchlist-as-output.md) on 2026-07-25.
 ## Context
 
 The script has to know which shows the user follows at any given moment. The product requirement is
-rigid and comes from the [spec, §1](../specs/spec-plex-pending.md): the user never edits configuration
+rigid and comes from the v1 functional spec, §1: the user never edits configuration
 files to manage shows, and the only gesture available is adding to or removing from the Plex
 watchlist. Adding means "I am following this"; removing means "I have stopped following this, for
 good".
