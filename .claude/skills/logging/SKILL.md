@@ -42,19 +42,25 @@ One per iteration, and the prefix is load-bearing: `summary:` is what makes mont
 greppable with a single command.
 
 ```
-summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 duration=4.2s
+summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 left_finished=0 duration=4.2s
 ```
 
-| Field       | Meaning                                                        |
-| ----------- | -------------------------------------------------------------- |
-| `watchlist` | Shows in the watchlist right now                                |
-| `matched`   | Shows that got a verdict (found in a configured library)         |
-| `pending`   | Of those, how many still have something to watch                 |
-| `tracked`   | Shows in the state file after the pass                           |
-| `+N`        | Added back to the watchlist                                      |
-| `-N`        | Removed from the watchlist                                       |
-| `dropped`   | Forgotten because the user removed them by hand                  |
-| `duration`  | Seconds for the whole pass                                       |
+| Field           | Meaning                                                        |
+| --------------- | -------------------------------------------------------------- |
+| `watchlist`     | Shows in the watchlist right now                                |
+| `matched`       | Shows that got a verdict (found in a configured library)         |
+| `pending`       | Of those, how many still have something to watch                 |
+| `tracked`       | Shows in the state file after the pass                           |
+| `+N`            | Added back to the watchlist                                      |
+| `-N`            | Removed from the watchlist                                       |
+| `dropped`       | Forgotten because the user removed them by hand                  |
+| `left_finished` | Left the watchlist already finished — **kept**, can come back     |
+| `duration`      | Seconds for the whole pass                                       |
+
+`dropped` and `left_finished` both describe a show that vanished from the watchlist without the
+script, and they are opposites: `dropped` is gone forever, `left_finished` is still tracked. Never
+report them as one number — conflating them is what hid [ADR-011](../../../docs/decisions/adr-011-corroborating-a-hand-removal.md)
+for six days.
 
 A failed iteration keeps the same prefix, with a stable slug so the grep can be narrowed:
 

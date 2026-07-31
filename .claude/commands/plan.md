@@ -16,8 +16,8 @@ without superseding it is a defect even if it works.
 ## Process
 
 1. **Read the current design** — `CLAUDE.md` for the invariants, ADR-010 for why the watchlist is the
-   output, and the accepted ADRs (004, 006, 007, 009, 010). Check the status header of any ADR you rely
-   on: five of the ten are superseded.
+   output, and the accepted ADRs (004, 006, 007, 009, 010, 011). Check the status header of any ADR you rely
+   on: five of the eleven are superseded.
 2. **Restate the requirement** in your own words, and name the invariant or behaviour it touches.
 3. **Check the ADR boundary** — walk `docs/decisions/` and classify the change:
    - **covered by an accepted ADR** → cite it and proceed

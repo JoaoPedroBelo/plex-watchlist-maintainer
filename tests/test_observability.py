@@ -15,6 +15,7 @@ from conftest import FakeSection, FakeServer
 from main import (
     SLOW_ITERATION_FLOOR_SECONDS,
     SLOW_ITERATION_SECONDS_PER_SHOW,
+    Summary,
     match_show,
     setup_logging,
     slow_iteration_budget,
@@ -58,6 +59,25 @@ class TestSlowIterationBudget:
     def test_the_floor_wins_only_while_it_is_larger(self):
         crossover = SLOW_ITERATION_FLOOR_SECONDS / SLOW_ITERATION_SECONDS_PER_SHOW
         assert slow_iteration_budget(int(crossover) + 10) > SLOW_ITERATION_FLOOR_SECONDS
+
+
+class TestSummaryLine:
+    def test_the_line_is_greppable_and_carries_every_counter(self):
+        line = Summary(
+            watchlist=41, matched=177, pending=40, tracked=177, added=1, removed=2, dropped=3
+        ).line()
+
+        assert line.startswith("summary: ")
+        for field in ("watchlist=41", "matched=177", "pending=40", "tracked=177", "+1", "-2"):
+            assert field in line
+
+    def test_a_show_that_left_finished_is_counted_apart_from_a_hand_removal(self):
+        """`dropped` is forgotten forever, `left_finished` is still tracked. Conflating the
+        two in the log is what made the Silo regression invisible for six days."""
+        line = Summary(dropped=0, left_finished=1).line()
+
+        assert "dropped=0" in line
+        assert "left_finished=1" in line
 
 
 class TestDuplicateLogLevel:

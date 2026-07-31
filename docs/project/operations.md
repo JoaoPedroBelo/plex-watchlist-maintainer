@@ -20,19 +20,20 @@ always `watchlist`.
 ### A completed pass
 
 ```
-2026-07-25T15:41:46Z INFO  [watchlist] summary: watchlist=43 matched=177 pending=43 tracked=177 +0 -0 dropped=0 duration=39.5s
+2026-07-25T15:41:46Z INFO  [watchlist] summary: watchlist=43 matched=177 pending=43 tracked=177 +0 -0 dropped=0 left_finished=0 duration=39.5s
 ```
 
-| Field       | Meaning                                                                        |
-| ----------- | ------------------------------------------------------------------------------ |
-| `watchlist` | Shows in the watchlist right now                                                |
-| `matched`   | Shows that got a verdict — the watchlist plus shows previously removed by the script |
-| `pending`   | Of those, how many still have something to watch                                 |
-| `tracked`   | Shows in the state file after the pass                                           |
-| `+N`        | Added back to the watchlist                                                      |
-| `-N`        | Removed from the watchlist                                                       |
-| `dropped`   | Forgotten because the user removed them by hand                                  |
-| `duration`  | Seconds for the whole pass                                                       |
+| Field           | Meaning                                                                        |
+| --------------- | ------------------------------------------------------------------------------ |
+| `watchlist`     | Shows in the watchlist right now                                                |
+| `matched`       | Shows that got a verdict — the watchlist plus shows previously removed by the script |
+| `pending`       | Of those, how many still have something to watch                                 |
+| `tracked`       | Shows in the state file after the pass                                           |
+| `+N`            | Added back to the watchlist                                                      |
+| `-N`            | Removed from the watchlist                                                       |
+| `dropped`       | Forgotten because the user removed them by hand                                  |
+| `left_finished` | Left the watchlist already finished — kept, and can come back                     |
+| `duration`      | Seconds for the whole pass                                                       |
 
 `matched` being much larger than `watchlist` is normal and healthy: it means the script is still
 watching the shows it removed, so they can come back.
@@ -92,7 +93,8 @@ docker compose exec plex-watchlist-maintainer cat /tmp/last_success
 | WARNING about a slow iteration                               | Relay connection, large library, or `LOG_LEVEL=DEBUG` (more calls, by design)   | Set `PLEX_BASEURL` to the server's local IP to avoid the relay; go back to `INFO`               |
 | WARNING about a duplicated show                              | The same GUID in two items or two configured sections                          | The script picks the copy with the most episodes. It only warns when that copy has *less* progress than another, because then the verdict may be wrong |
 | WARNING about a partial failure, nothing written             | At least one show failed evaluation after retries                             | Correct and deliberate. It converges on the next pass                                           |
-| A show left the watchlist on its own, `dropped=1`             | It was marked watched **manually at show level**                               | Plex's own behaviour, not this script's. Under rule 3 that reads as a hand-removal, so it is forgotten. Re-add it |
+| A show left the watchlist on its own, `left_finished=1`        | It was marked watched **manually at show level**, so Plex dropped it itself      | Correct since [ADR-011](../decisions/adr-011-corroborating-a-hand-removal.md). It was finished, so it is recorded as a script removal and comes back with a new episode. Nothing to do |
+| A show left the watchlist on its own, `dropped=1`              | It still had something to watch, so this reads as the user pressing Remove       | Forgotten permanently, by design. If it was not you, re-add it by hand — and note the script cannot tell the difference when there is no verdict |
 | Nothing in the logs for hours, but not `unhealthy`           | A long `INTERVAL_MINUTES` and nothing being watched                           | Normal. Confirm with `cat /tmp/last_success`                                                     |
 | `INFO` another run is in progress, exiting                    | Two runs at once; the second could not take the lock                          | Normal and correct. Exits 0; not an error                                                        |
 

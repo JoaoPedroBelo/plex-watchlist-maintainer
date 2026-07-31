@@ -669,6 +669,7 @@ class Summary:
     added: int = 0
     removed: int = 0
     dropped: int = 0
+    left_finished: int = 0
     duration: float = 0.0
 
     def line(self) -> str:
@@ -676,6 +677,7 @@ class Summary:
             f"summary: watchlist={self.watchlist} matched={self.matched} "
             f"pending={self.pending} tracked={self.tracked} "
             f"+{self.added} -{self.removed} dropped={self.dropped} "
+            f"left_finished={self.left_finished} "
             f"duration={self.duration:.1f}s"
         )
 
@@ -849,6 +851,12 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
         log.info("%s+ %s (has episodes again)", prefix, tracked[guid].title)
     for guid in plan.abandoned:
         log.info("%s~ %s removed by hand — will not come back", prefix, tracked[guid].title)
+    for guid in plan.already_removed:
+        log.info(
+            "%s~ %s left the watchlist already finished — still tracked, can come back",
+            prefix,
+            tracked[guid].title,
+        )
 
     if plan.is_empty:
         log.info("no changes")
@@ -866,6 +874,7 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     summary.added = len(plan.to_readd)
     summary.removed = len(plan.to_remove)
     summary.dropped = len(plan.abandoned)
+    summary.left_finished = len(plan.already_removed)
     summary.tracked = len(tracked)
     summary.duration = time.monotonic() - started
 

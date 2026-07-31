@@ -65,12 +65,16 @@ class SyncPlan:
     to_remove: tuple[str, ...] = ()
     to_readd: tuple[str, ...] = ()
     abandoned: tuple[str, ...] = ()
+    #: Finished and already out of the watchlist, so something other than this script took
+    #: it out. Indistinguishable from the script's own removal, and recorded as one: no
+    #: watchlist write, but the show keeps being tracked so a new episode brings it back.
+    already_removed: tuple[str, ...] = ()
     kept: tuple[str, ...] = ()
     unjudged: tuple[str, ...] = ()
 
     @property
     def is_empty(self) -> bool:
-        return not (self.to_remove or self.to_readd or self.abandoned)
+        return not (self.to_remove or self.to_readd or self.abandoned or self.already_removed)
 
     @property
     def write_count(self) -> int:
@@ -163,6 +167,7 @@ def plan_sync(
     to_remove: list[str] = []
     to_readd: list[str] = []
     abandoned: list[str] = []
+    already_removed: list[str] = []
     kept: list[str] = []
     unjudged: list[str] = []
 
@@ -178,13 +183,22 @@ def plan_sync(
     for guid, show in state.items():
         if guid in watchlist:
             continue
-        if show.status == STATUS_IN_WATCHLIST:
-            # It was in the watchlist with something left to watch, and now it is gone.
-            # The script only removes finished shows, so this was the user pressing
-            # Remove. Forget it: it returns only if the user adds it again by hand.
-            abandoned.append(guid)
-            continue
         pending = has_pending.get(guid)
+        if show.status == STATUS_IN_WATCHLIST:
+            # Recorded as in the watchlist, and now gone from it. Which of the two meanings
+            # applies depends on whether anything is left to watch, because the recorded
+            # status is only true as of the pass that wrote it — the user may have finished
+            # the show since. Reading the status alone is what once forgot a finished show
+            # permanently and stopped a later season from bringing it back.
+            if pending is False:
+                # Nothing left to watch, so this is the outcome the script would have
+                # produced itself. Record it as such and keep tracking it.
+                already_removed.append(guid)
+            else:
+                # Something left to watch, or no verdict at all: the user pressed Remove.
+                # Forget it — it returns only if they add it again by hand.
+                abandoned.append(guid)
+            continue
         if pending is None:
             unjudged.append(guid)
         elif pending:
@@ -194,6 +208,7 @@ def plan_sync(
         to_remove=tuple(to_remove),
         to_readd=tuple(to_readd),
         abandoned=tuple(abandoned),
+        already_removed=tuple(already_removed),
         kept=tuple(kept),
         unjudged=tuple(unjudged),
     )
@@ -232,6 +247,11 @@ def apply_plan(
         updated[guid] = ShowState(title_of(guid), STATUS_IN_WATCHLIST, today)
 
     for guid in plan.to_remove:
+        updated[guid] = ShowState(title_of(guid), STATUS_SCRIPT_REMOVED, today)
+
+    # Same record as a removal this script performed, because the outcome is the same and
+    # the show has to stay eligible to come back.
+    for guid in plan.already_removed:
         updated[guid] = ShowState(title_of(guid), STATUS_SCRIPT_REMOVED, today)
 
     return updated

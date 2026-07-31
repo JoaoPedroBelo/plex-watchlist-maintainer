@@ -62,18 +62,30 @@ requests, about 41 seconds.
 `sync.plan_sync()` takes three inputs — the watchlist as `guid -> title`, a verdict per GUID
 (`True` / `False` / `None`), and the state — and sorts every GUID into one of five buckets:
 
-| Bucket      | Condition                                                            | Effect                    |
-| ----------- | -------------------------------------------------------------------- | ------------------------- |
-| `kept`      | In the watchlist, has something to watch                             | Nothing; state refreshed  |
-| `to_remove` | In the watchlist, nothing left to watch                              | Removed from the watchlist |
-| `to_readd`  | Not in the watchlist, recorded as `removed_by_script`, now has something | Added back             |
-| `abandoned` | Not in the watchlist, recorded as `in_watchlist`                      | Forgotten permanently     |
-| `unjudged`  | Verdict is `None`                                                    | Nothing, ever             |
+| Bucket             | Condition                                                                     | Effect                          |
+| ------------------ | ----------------------------------------------------------------------------- | ------------------------------- |
+| `kept`             | In the watchlist, has something to watch                                      | Nothing; state refreshed        |
+| `to_remove`        | In the watchlist, nothing left to watch                                       | Removed from the watchlist      |
+| `to_readd`         | Not in the watchlist, recorded as `removed_by_script`, now has something       | Added back                      |
+| `already_removed`  | Not in the watchlist, recorded as `in_watchlist`, **nothing left to watch**    | Recorded as `removed_by_script` |
+| `abandoned`        | Not in the watchlist, recorded as `in_watchlist`, **something left or no verdict** | Forgotten permanently       |
+| `unjudged`         | Verdict is `None`                                                             | Nothing, ever                   |
 
-The `abandoned` rule is the one that needs the state file. A show recorded as `in_watchlist` had
-something left to watch the last time the script looked, and is now gone from the watchlist. The
-script only ever removes finished shows, so it cannot have been the script: it was the user. It is
-dropped from the state and never resurrected.
+The last two are the pair that needs the state file, and telling them apart is the whole point. Both
+describe a show that vanished from the watchlist without the script doing it. What separates them is
+the verdict:
+
+- **Nothing left to watch** — the show is finished, so the outcome is the one the script would have
+  produced itself. It is recorded as `removed_by_script` and comes back when it gains an episode. Plex
+  removes a show from the watchlist when it is marked watched at show level, which is how this
+  normally happens.
+- **Something left to watch** — the script never removes an unfinished show, so this was the user
+  pressing Remove. Dropped from the state and never resurrected.
+
+The recorded status alone does not distinguish them, because it is only true as of the pass that wrote
+it: a show finished after that pass still reads as `in_watchlist`. Trusting the status by itself is
+what once forgot a finished show permanently — see
+[ADR-011](../decisions/adr-011-corroborating-a-hand-removal.md).
 
 `unjudged` is the safety property that matters most. A show that is not on the server is not a
 finished show, and a failed read is not evidence of anything.

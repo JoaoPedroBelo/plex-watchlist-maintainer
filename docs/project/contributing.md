@@ -24,7 +24,7 @@ have a server, `DRY_RUN=true` is the only safe way to point the code at it.
 
 1. **Read `CLAUDE.md`.** It holds the domain invariants. They are short, and each one corresponds to a
    way this program can destroy data.
-2. **Check the ADRs**, and check their **status**: five of the ten are superseded. `docs/README.md` has
+2. **Check the ADRs**, and check their **status**: five of the eleven are superseded. `docs/README.md` has
    the index. The superseded ones describe version 1 — do not design from them.
 3. **Work out whether you need an ADR** (see below).
 4. **Never assert `plexapi` behaviour from memory.** Read the installed 4.18.2 source and cite

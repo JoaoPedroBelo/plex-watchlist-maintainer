@@ -14,7 +14,7 @@ output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 | Folder                             | Contents                                                                        |
 | ---------------------------------- | ------------------------------------------------------------------------------- |
 | [`architecture/`](./architecture/) | How the pieces fit together, the iteration cycle, topology and sequence diagrams |
-| [`decisions/`](./decisions/)       | Architecture Decision Records (ADR-001 … ADR-010)                                |
+| [`decisions/`](./decisions/)       | Architecture Decision Records (ADR-001 … ADR-011)                                |
 | [`project/`](./project/)           | Setup, contributing, coding standards, operations runbook                        |
 
 ## Start here
@@ -41,3 +41,4 @@ output; see [ADR-010](./decisions/adr-010-watchlist-as-output.md).
 | [008](./decisions/adr-008-playlist-as-output.md)          | Playlist as the output destination  | Superseded by 010     |
 | [009](./decisions/adr-009-watch-check.md)        | Watch check between passes          | Accepted              |
 | [010](./decisions/adr-010-watchlist-as-output.md)                 | The watchlist is the output         | Accepted              |
+| [011](./decisions/adr-011-corroborating-a-hand-removal.md)        | Corroborating a hand-removal        | Accepted              |

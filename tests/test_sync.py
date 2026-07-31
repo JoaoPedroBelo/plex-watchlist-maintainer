@@ -122,6 +122,62 @@ class TestRuleThreeHandRemovalIsFinal:
         assert user_side.abandoned == (B,)
 
 
+class TestAFinishedShowThatLeftTheWatchlistIsNotAHandRemoval:
+    """The regression that lost Silo.
+
+    The state file records `in_watchlist` at the moment a show is seen with something left
+    to watch, and that record goes stale as soon as the user finishes the show. If the show
+    then leaves the watchlist before the next pass, the old code read the stale status as
+    proof of intent and forgot the show permanently, so a later season could never bring it
+    back. The invariant it claimed to implement requires *both* conditions: the show was in
+    the watchlist **and it had something left to watch**. A finished show that is gone is
+    indistinguishable from one the script removed itself, so it is recorded as exactly that.
+    """
+
+    def test_a_finished_show_that_vanished_is_not_abandoned(self):
+        plan = plan_sync({}, {A: False}, {A: tracked()})
+
+        assert plan.abandoned == ()
+        assert plan.already_removed == (A,)
+
+    def test_it_is_recorded_as_script_removed_rather_than_forgotten(self):
+        plan = plan_sync({}, {A: False}, {A: tracked("Silo")})
+
+        state = apply_plan({A: tracked("Silo")}, plan, {}, {}, TODAY)
+
+        assert state[A].status == STATUS_SCRIPT_REMOVED
+        assert state[A].since == TODAY
+
+    def test_it_comes_back_once_it_gains_an_episode(self):
+        """End to end: finished, gone from the watchlist, then a new season lands."""
+        plan = plan_sync({}, {A: False}, {A: tracked("Silo")})
+        state = apply_plan({A: tracked("Silo")}, plan, {}, {}, TODAY)
+
+        later = plan_sync({}, {A: True}, state)
+
+        assert later.to_readd == (A,)
+
+    def test_it_costs_no_watchlist_write(self):
+        """It is already out of the watchlist. Only the state record changes."""
+        plan = plan_sync({}, {A: False}, {A: tracked()})
+
+        assert plan.write_count == 0
+        assert plan.to_remove == ()
+
+    def test_the_pass_does_not_report_no_changes(self):
+        """is_empty gates the state save, so a status flip has to count as a change."""
+        plan = plan_sync({}, {A: False}, {A: tracked()})
+
+        assert not plan.is_empty
+
+    def test_a_show_still_pending_that_vanished_is_still_a_hand_removal(self):
+        """The other half of the rule, unchanged: something left to watch means the user."""
+        plan = plan_sync({}, {A: True}, {A: tracked()})
+
+        assert plan.abandoned == (A,)
+        assert plan.already_removed == ()
+
+
 class TestUnjudgedShowsAreNeverWritten:
     def test_a_show_missing_from_the_server_is_not_removed(self):
         """Not on the server is not the same as finished. The admin may not have it yet."""

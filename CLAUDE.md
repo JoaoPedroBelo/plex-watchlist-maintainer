@@ -93,6 +93,12 @@ ADR before code.
   file written before the rename.
 - **A show the user removed by hand is forgotten, permanently.** It was in the watchlist, it had
   something left to watch, and it is now gone: that can only be the user. Never resurrect it.
+- **Both halves of that rule must be checked, against the verdict and not just the state.** The
+  recorded `in_watchlist` status is only true as of the pass that wrote it, so a show finished since
+  then still carries it. Absent **and finished** is not a hand-removal: it is the outcome the script
+  would have produced itself, so it is recorded as `removed_by_script` and stays eligible to return.
+  Trusting the status alone once forgot a finished show permanently — see
+  [ADR-011](./docs/decisions/adr-011-corroborating-a-hand-removal.md).
 - **No changes means no writes.** If the plan is empty, log `no changes` and call no write API.
 - **Nothing of the domain survives an iteration.** Every pass re-authenticates, re-reads the
   watchlist, the library items and the state. No caching of `Show` objects between iterations —
