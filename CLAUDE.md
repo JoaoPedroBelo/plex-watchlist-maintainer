@@ -91,14 +91,20 @@ ADR before code.
 - **Pre-release Portuguese status values must keep being read.** `na_watchlist` and
   `removida_pelo_script` map onto the current names on load. Removing that mapping orphans any state
   file written before the rename.
-- **A show the user removed by hand is forgotten, permanently.** It was in the watchlist, it had
+- **A show the user removed by hand never comes back on its own.** It was in the watchlist, it had
   something left to watch, and it is now gone: that can only be the user. Never resurrect it.
 - **Both halves of that rule must be checked, against the verdict and not just the state.** The
   recorded `in_watchlist` status is only true as of the pass that wrote it, so a show finished since
-  then still carries it. Absent **and finished** is not a hand-removal: it is the outcome the script
-  would have produced itself, so it is recorded as `removed_by_script` and stays eligible to return.
-  Trusting the status alone once forgot a finished show permanently — see
-  [ADR-011](./docs/decisions/adr-011-corroborating-a-hand-removal.md).
+  then still carries it. Absent **and finished** is not a hand-removal: it is recorded as
+  `removed_by_script` and stays eligible to return.
+- **Every tracked show must be judged**, not only the ones recorded as `removed_by_script`. A show
+  that is never looked up is indistinguishable from one that cannot be judged, so any rule keyed on
+  the verdict silently never fires for it. That is how the previous version of the rule above shipped
+  unreachable. The set lives in `sync.shows_needing_a_verdict` and is tested.
+- **Nothing is ever forgotten by deletion, and nothing is decided without evidence.** A hand-removal
+  writes a `removed_by_user` tombstone instead of dropping the entry, so the call is auditable and
+  reversible. No verdict means no decision: the record is left untouched and the question is asked
+  again next pass. See [ADR-012](./docs/decisions/adr-012-never-forget-silently.md).
 - **No changes means no writes.** If the plan is empty, log `no changes` and call no write API.
 - **Nothing of the domain survives an iteration.** Every pass re-authenticates, re-reads the
   watchlist, the library items and the state. No caching of `Show` objects between iterations —

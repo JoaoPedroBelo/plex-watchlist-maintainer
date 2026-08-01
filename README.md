@@ -61,14 +61,18 @@ Three rules drive everything:
 | Your action                                | Effect                                      |
 | ------------------------------------------ | ------------------------------------------- |
 | Add a show to the watchlist                | The script starts tracking it               |
-| Remove a show from the watchlist yourself  | Dropped for good — it will not come back    |
+| Remove a show from the watchlist yourself  | Recorded as yours — it will not come back    |
 | Watch the last available episode           | The show leaves the watchlist               |
 | Mark a show watched at show level          | Plex drops it itself; still tracked, so it comes back |
 | A new episode arrives on the server        | The show returns to the watchlist           |
 
 Rule 3 applies only to a show you removed **while it still had something to watch** — that is the one gesture
 that can only have been you. A show that leaves the watchlist already finished is treated as the script's own
-removal and keeps being tracked, so a later season still brings it back.
+removal and keeps being tracked, so a later season still brings it back. And when the script cannot tell which
+happened, it decides nothing and asks again next pass rather than guessing.
+
+Nothing is ever erased: a hand-removal is written into the state file as such, so you can see what left and
+when, and put it back if the script got it wrong.
 
 Rule 3 is why there is a state file. To put a show back, the script has to keep looking at shows that are no
 longer in the watchlist — so the watchlist alone cannot be the record of what to track. The state file is also
@@ -153,7 +157,7 @@ error — `DRY_RUN=nope` will not be silently read as `true`.
 One greppable line per iteration:
 
 ```
-2026-07-25T14:48:31Z INFO  [watchlist] summary: watchlist=31 matched=28 pending=26 tracked=34 +1 -2 dropped=0 left_finished=0 duration=4.2s
+2026-07-25T14:48:31Z INFO  [watchlist] summary: watchlist=31 matched=28 pending=26 tracked=34 +1 -2 dropped=0 left_finished=0 deferred=0 duration=4.2s
 ```
 
 ```bash

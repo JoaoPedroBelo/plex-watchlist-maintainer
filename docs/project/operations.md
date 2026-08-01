@@ -20,7 +20,7 @@ always `watchlist`.
 ### A completed pass
 
 ```
-2026-07-25T15:41:46Z INFO  [watchlist] summary: watchlist=43 matched=177 pending=43 tracked=177 +0 -0 dropped=0 left_finished=0 duration=39.5s
+2026-07-25T15:41:46Z INFO  [watchlist] summary: watchlist=43 matched=177 pending=43 tracked=177 +0 -0 dropped=0 left_finished=0 deferred=0 duration=39.5s
 ```
 
 | Field           | Meaning                                                                        |
@@ -28,11 +28,12 @@ always `watchlist`.
 | `watchlist`     | Shows in the watchlist right now                                                |
 | `matched`       | Shows that got a verdict — the watchlist plus shows previously removed by the script |
 | `pending`       | Of those, how many still have something to watch                                 |
-| `tracked`       | Shows in the state file after the pass                                           |
+| `tracked`       | Entries in the state file after the pass, tombstones included                     |
 | `+N`            | Added back to the watchlist                                                      |
 | `-N`            | Removed from the watchlist                                                       |
-| `dropped`       | Forgotten because the user removed them by hand                                  |
+| `dropped`       | Recorded as removed by the user — will not come back on its own                  |
 | `left_finished` | Left the watchlist already finished — kept, and can come back                     |
+| `deferred`      | Out of the watchlist but unjudgeable — nothing decided, retried next pass         |
 | `duration`      | Seconds for the whole pass                                                       |
 
 `matched` being much larger than `watchlist` is normal and healthy: it means the script is still
@@ -82,6 +83,7 @@ docker compose exec plex-watchlist-maintainer cat /tmp/last_success
 | A show you have not finished got removed                    | Watch state is not syncing, or the wrong copy of a duplicated show was judged   | Check `Sync Watch State and Ratings`. Look for the duplicate-progress WARNING                    |
 | A show you finished is still in the watchlist                | Not yet re-checked, or specials are counting as unwatched                       | The watch poll should catch it within `POLL_MINUTES`. Otherwise `LOG_LEVEL=DEBUG` for the verdict |
 | A show the script removed never came back                   | The state file was lost                                                        | Unrecoverable by the script: without the record, its removal is indistinguishable from yours. Re-add by hand |
+| A show sits at `deferred=1` pass after pass                 | It is out of the watchlist and not in any configured library, so it cannot be judged | Working as intended — nothing is decided without evidence. Fix the library or add it back to the watchlist |
 | `ERROR` about the brake, nothing written                    | The plan would remove more than `MAX_REMOVALS_PER_RUN`, or all of them          | **Do not just raise the limit.** Run `DRY_RUN=true` and read the list first — this is the guard working |
 | `ERROR` invalid token, notification, container still alive   | The account token expired or was revoked                                       | [Regenerate the token](#regenerating-the-token) — the only expected maintenance                  |
 | `ERROR` configuration, container stopped, exit code 4        | A missing or invalid variable; `TV_LIBRARY` naming something that does not exist | Fix `.env`, then `docker compose up -d --force-recreate`. The message names the variable         |

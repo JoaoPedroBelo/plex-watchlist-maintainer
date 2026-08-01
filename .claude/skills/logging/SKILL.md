@@ -42,7 +42,7 @@ One per iteration, and the prefix is load-bearing: `summary:` is what makes mont
 greppable with a single command.
 
 ```
-summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 left_finished=0 duration=4.2s
+summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 left_finished=0 deferred=0 duration=4.2s
 ```
 
 | Field           | Meaning                                                        |
@@ -53,8 +53,9 @@ summary: watchlist=44 matched=177 pending=43 tracked=177 +1 -2 dropped=0 left_fi
 | `tracked`       | Shows in the state file after the pass                           |
 | `+N`            | Added back to the watchlist                                      |
 | `-N`            | Removed from the watchlist                                       |
-| `dropped`       | Forgotten because the user removed them by hand                  |
+| `dropped`       | Recorded as removed by the user — does not come back on its own  |
 | `left_finished` | Left the watchlist already finished — **kept**, can come back     |
+| `deferred`      | Out of the watchlist, no verdict — nothing decided this pass      |
 | `duration`      | Seconds for the whole pass                                       |
 
 `dropped` and `left_finished` both describe a show that vanished from the watchlist without the

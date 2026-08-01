@@ -43,8 +43,9 @@ below `# Plex adapters`. Above it, functions are testable without a server.
 3. **Resolve the libraries.** The sections named in `TV_LIBRARY`, or every section of type `show`. A
    name the server does not have is a configuration error (exit 4), because it is a typo.
 4. **Read the watchlist** — `account.watchlist(libtype="show")`, never with `maxresults`.
-5. **Decide what needs a verdict.** Everything in the watchlist now, plus everything the state
-   records as `removed_by_script` — the latter is how a show comes back when it gains an episode.
+5. **Decide what needs a verdict** — `sync.shows_needing_a_verdict`. Everything in the watchlist now,
+   plus every tracked show except tombstones. Judging the whole state is what lets a show come back
+   when it gains an episode, and what keeps the vanished-show rules from silently never firing.
 6. **Judge each one.** Match by GUID, filter to the configured sections, then ask whether anything is
    unwatched. A show that cannot be matched or read gets `None`.
 7. **Abort if anything failed.** One unreadable show raises `PartialIterationError` and the pass
@@ -68,24 +69,34 @@ requests, about 41 seconds.
 | `to_remove`        | In the watchlist, nothing left to watch                                       | Removed from the watchlist      |
 | `to_readd`         | Not in the watchlist, recorded as `removed_by_script`, now has something       | Added back                      |
 | `already_removed`  | Not in the watchlist, recorded as `in_watchlist`, **nothing left to watch**    | Recorded as `removed_by_script` |
-| `abandoned`        | Not in the watchlist, recorded as `in_watchlist`, **something left or no verdict** | Forgotten permanently       |
+| `abandoned`        | Not in the watchlist, recorded as `in_watchlist`, **something left to watch**  | Recorded as `removed_by_user`   |
+| `deferred`         | Not in the watchlist, recorded as `in_watchlist`, **no verdict**              | Nothing; asked again next pass  |
 | `unjudged`         | Verdict is `None`                                                             | Nothing, ever                   |
 
-The last two are the pair that needs the state file, and telling them apart is the whole point. Both
-describe a show that vanished from the watchlist without the script doing it. What separates them is
-the verdict:
+Those three middle rows are the same observation — a show vanished from the watchlist without the
+script doing it — with three different meanings, and the verdict is what separates them:
 
-- **Nothing left to watch** — the show is finished, so the outcome is the one the script would have
-  produced itself. It is recorded as `removed_by_script` and comes back when it gains an episode. Plex
-  removes a show from the watchlist when it is marked watched at show level, which is how this
-  normally happens.
+- **Nothing left to watch** — finished, so the outcome is the one the script would have produced
+  itself. Recorded as `removed_by_script`, and comes back when it gains an episode. Plex removes a
+  show from the watchlist when it is marked watched at show level, which is how this normally happens.
 - **Something left to watch** — the script never removes an unfinished show, so this was the user
-  pressing Remove. Dropped from the state and never resurrected.
+  pressing Remove. It does not come back on its own.
+- **No verdict** — nothing is decided. Deciding here would mean guessing, and the show is already out
+  of the watchlist, so waiting costs no write.
 
-The recorded status alone does not distinguish them, because it is only true as of the pass that wrote
-it: a show finished after that pass still reads as `in_watchlist`. Trusting the status by itself is
-what once forgot a finished show permanently — see
-[ADR-011](../decisions/adr-011-corroborating-a-hand-removal.md).
+The recorded status cannot settle this by itself, because it is only true as of the pass that wrote
+it: a show finished after that pass still reads as `in_watchlist`.
+
+Two properties make the whole thing safe, both from
+[ADR-012](../decisions/adr-012-never-forget-silently.md):
+
+- **Every tracked show is judged.** `sync.shows_needing_a_verdict` returns the watchlist plus every
+  tracked show except tombstones. Leaving one out is silent — an unasked question is indistinguishable
+  from an unanswerable one — and doing so once made the `already_removed` rule unreachable in
+  production while its unit tests passed.
+- **Nothing is deleted.** `abandoned` writes a `removed_by_user` tombstone rather than dropping the
+  entry, so a wrong call can be seen and undone. Tombstones are skipped when building the verdict set,
+  so they cost nothing per pass.
 
 `unjudged` is the safety property that matters most. A show that is not on the server is not a
 finished show, and a failed read is not evidence of anything.
@@ -116,8 +127,17 @@ exactly what the script believes:
 }
 ```
 
+There are three statuses:
+
+| Status              | Meaning                                                                       |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `in_watchlist`      | In the watchlist with something left to watch, as of the pass that wrote it     |
+| `removed_by_script` | Finished and out of the watchlist. Judged every pass, and comes back when it gains an episode |
+| `removed_by_user`   | A tombstone. Never judged and never re-added, but the record and its date survive |
+
 Status values written before the project was published were Portuguese (`na_watchlist`,
-`removida_pelo_script`). They are still accepted on load and rewritten on the next save.
+`removida_pelo_script`). They are still accepted on load and rewritten on the next save. A file
+containing `removed_by_user` cannot be read by versions before 1.2.0, which reject it as corrupt.
 
 ## The loop, and why it does not just sleep
 

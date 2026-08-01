@@ -31,7 +31,13 @@ STATUS_IN_WATCHLIST = "in_watchlist"
 #: Taken out by the script because everything was watched. Eligible to come back.
 STATUS_SCRIPT_REMOVED = "removed_by_script"
 
-VALID_STATUSES = (STATUS_IN_WATCHLIST, STATUS_SCRIPT_REMOVED)
+#: Taken out by the user while it still had something to watch. A tombstone: it never comes
+#: back on its own and is never looked up again, but the record survives. Deleting the entry
+#: instead — which is what earlier versions did — left nothing to audit and no way back from
+#: a wrong call, and forgetting is the one irreversible act this program performs.
+STATUS_USER_REMOVED = "removed_by_user"
+
+VALID_STATUSES = (STATUS_IN_WATCHLIST, STATUS_SCRIPT_REMOVED, STATUS_USER_REMOVED)
 
 #: The status names were Portuguese before the project was published. A state file written
 #: by an older build is still read, because discarding it would turn every script-removed
@@ -69,6 +75,10 @@ class SyncPlan:
     #: it out. Indistinguishable from the script's own removal, and recorded as one: no
     #: watchlist write, but the show keeps being tracked so a new episode brings it back.
     already_removed: tuple[str, ...] = ()
+    #: Gone from the watchlist, but with no verdict to say whether it was finished. Nothing
+    #: is decided and nothing is written: the record is left exactly as it was, and the
+    #: question is asked again next pass.
+    deferred: tuple[str, ...] = ()
     kept: tuple[str, ...] = ()
     unjudged: tuple[str, ...] = ()
 
@@ -149,6 +159,29 @@ def save_state(path: str | Path, state: dict[str, ShowState]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def shows_needing_a_verdict(
+    watchlist: dict[str, str],
+    state: dict[str, ShowState],
+) -> dict[str, str]:
+    """Which shows the caller has to judge, as guid -> title.
+
+    Everything in the watchlist, plus everything still tracked — except tombstones, which
+    cannot come back on their own and would cost a GUID lookup every pass forever.
+
+    Getting this set wrong is invisible: `plan_sync` cannot tell "judged, and the answer is
+    no verdict" from "never asked", so a show left out silently behaves as unjudgeable. That
+    is exactly how a show recorded as `in_watchlist` but missing from the watchlist — the
+    one case where the finished-or-not question decides everything — went unasked, and made
+    an earlier version of the rule below unreachable in production.
+    """
+    wanted = dict(watchlist)
+    for guid, show in state.items():
+        if guid in wanted or show.status == STATUS_USER_REMOVED:
+            continue
+        wanted[guid] = show.title
+    return wanted
+
+
 def plan_sync(
     watchlist: dict[str, str],
     has_pending: dict[str, bool | None],
@@ -168,6 +201,7 @@ def plan_sync(
     to_readd: list[str] = []
     abandoned: list[str] = []
     already_removed: list[str] = []
+    deferred: list[str] = []
     kept: list[str] = []
     unjudged: list[str] = []
 
@@ -183,6 +217,10 @@ def plan_sync(
     for guid, show in state.items():
         if guid in watchlist:
             continue
+        if show.status == STATUS_USER_REMOVED:
+            # A tombstone. The user took it out; it stays out until they add it back, and
+            # re-reporting the same removal every pass would be noise.
+            continue
         pending = has_pending.get(guid)
         if show.status == STATUS_IN_WATCHLIST:
             # Recorded as in the watchlist, and now gone from it. Which of the two meanings
@@ -194,10 +232,14 @@ def plan_sync(
                 # Nothing left to watch, so this is the outcome the script would have
                 # produced itself. Record it as such and keep tracking it.
                 already_removed.append(guid)
-            else:
-                # Something left to watch, or no verdict at all: the user pressed Remove.
-                # Forget it — it returns only if they add it again by hand.
+            elif pending is True:
+                # Something left to watch, and the script never removes an unfinished
+                # show. That leaves the user. Recorded as a tombstone, not erased.
                 abandoned.append(guid)
+            else:
+                # No verdict. Decide nothing: the show is already out of the watchlist, so
+                # waiting costs no write, and guessing here is unrecoverable.
+                deferred.append(guid)
             continue
         if pending is None:
             unjudged.append(guid)
@@ -209,6 +251,7 @@ def plan_sync(
         to_readd=tuple(to_readd),
         abandoned=tuple(abandoned),
         already_removed=tuple(already_removed),
+        deferred=tuple(deferred),
         kept=tuple(kept),
         unjudged=tuple(unjudged),
     )
@@ -233,8 +276,10 @@ def apply_plan(
             or guid
         )
 
+    # A tombstone, not a deletion. Same outcome for the user — it does not come back on
+    # its own — but the call is auditable and can be undone.
     for guid in plan.abandoned:
-        updated.pop(guid, None)
+        updated[guid] = ShowState(title_of(guid), STATUS_USER_REMOVED, today)
 
     for guid in plan.kept:
         current = updated.get(guid)

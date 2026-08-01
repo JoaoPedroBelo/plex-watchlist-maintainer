@@ -17,6 +17,7 @@ import pytest
 from sync import (
     STATUS_IN_WATCHLIST,
     STATUS_SCRIPT_REMOVED,
+    STATUS_USER_REMOVED,
     ShowState,
     StateError,
     SyncPlan,
@@ -25,6 +26,7 @@ from sync import (
     plan_sync,
     removal_brake_reason,
     save_state,
+    shows_needing_a_verdict,
 )
 
 A = "plex://show/aaa"
@@ -39,6 +41,10 @@ def tracked(title: str = "Show") -> ShowState:
 
 def removed(title: str = "Show") -> ShowState:
     return ShowState(title, STATUS_SCRIPT_REMOVED, TODAY)
+
+
+def user_removed(title: str = "Show") -> ShowState:
+    return ShowState(title, STATUS_USER_REMOVED, TODAY)
 
 
 class TestRuleOneFinishedShowsLeave:
@@ -95,13 +101,15 @@ class TestRuleThreeHandRemovalIsFinal:
         assert plan.abandoned == (A,)
         assert plan.to_readd == ()
 
-    def test_an_abandoned_show_is_forgotten_so_it_cannot_return(self):
+    def test_an_abandoned_show_cannot_return_on_its_own(self):
+        """The record is kept as a tombstone rather than deleted, which changes nothing
+        about what the user sees: the show still does not come back by itself."""
         plan = plan_sync({}, {A: True}, {A: tracked()})
         state = apply_plan({A: tracked()}, plan, {}, {}, TODAY)
 
-        assert A not in state
+        assert state[A].status == STATUS_USER_REMOVED
 
-        # Next iteration: no state, not in the watchlist — nothing happens at all.
+        # Next iteration: still out, still not coming back, and nothing left to do.
         later = plan_sync({}, {A: True}, state)
         assert later.to_readd == ()
         assert later.is_empty
@@ -120,6 +128,39 @@ class TestRuleThreeHandRemovalIsFinal:
 
         assert script_side.to_readd == (A,)
         assert user_side.abandoned == (B,)
+
+
+class TestEveryTrackedShowGetsAVerdict:
+    """The hole that made the first attempt at this fix inert.
+
+    `plan_sync` can only use a verdict it was given, and the caller only asked for verdicts
+    on the watchlist plus shows recorded as `removed_by_script`. A show recorded as
+    `in_watchlist` that had vanished was therefore never judged, so its verdict was always
+    missing — and the "is it finished?" branch could never run for exactly the shows it was
+    written to save. The set of shows to judge is a decision, so it lives here and is
+    tested, rather than being assembled inline by the caller.
+    """
+
+    def test_a_vanished_show_is_still_judged(self):
+        state = {A: tracked("Silo")}
+
+        assert shows_needing_a_verdict({}, state) == {A: "Silo"}
+
+    def test_the_watchlist_is_always_included(self):
+        assert shows_needing_a_verdict({A: "Andor"}, {}) == {A: "Andor"}
+
+    def test_script_removed_shows_are_included_so_they_can_come_back(self):
+        assert shows_needing_a_verdict({}, {A: removed("Andor")}) == {A: "Andor"}
+
+    def test_the_live_title_wins_over_the_recorded_one(self):
+        state = {A: tracked("Old Title")}
+
+        assert shows_needing_a_verdict({A: "Andor"}, state) == {A: "Andor"}
+
+    def test_a_tombstone_is_never_judged(self):
+        """It cannot come back on its own, so paying a GUID lookup for it every pass would
+        be a cost that only grows."""
+        assert shows_needing_a_verdict({}, {A: user_removed("Silo")}) == {}
 
 
 class TestAFinishedShowThatLeftTheWatchlistIsNotAHandRemoval:
@@ -198,12 +239,78 @@ class TestUnjudgedShowsAreNeverWritten:
         assert plan.to_readd == ()
         assert plan.abandoned == ()
 
-    def test_an_unjudged_show_absent_from_the_watchlist_is_still_abandoned(self):
-        """Being unable to judge the library says nothing about the user's intent: the
-        show was in the watchlist with something to watch and they took it out."""
+    def test_an_unjudged_show_absent_from_the_watchlist_is_deferred(self):
+        """Reversed from the earlier decision. Forgetting is the one irreversible act in
+        this program, and doing it on no evidence is the one thing worth never doing. The
+        show is already out of the watchlist and no write is pending either way, so waiting
+        for a verdict costs nothing and converges as soon as one exists."""
         plan = plan_sync({}, {A: None}, {A: tracked()})
 
-        assert plan.abandoned == (A,)
+        assert plan.abandoned == ()
+        assert plan.deferred == (A,)
+
+    def test_deferring_leaves_the_record_exactly_as_it_was(self):
+        before = {A: tracked("Silo")}
+        plan = plan_sync({}, {A: None}, before)
+
+        after = apply_plan(before, plan, {}, {}, "2026-08-01")
+
+        assert after == before
+
+    def test_it_resolves_as_soon_as_a_verdict_arrives(self):
+        """Deferring is not deciding nothing forever — it is deciding once there is
+        evidence. The show comes back on the server, and the rule applies normally."""
+        state = {A: tracked("Silo")}
+        state = apply_plan(state, plan_sync({}, {A: None}, state), {}, {}, TODAY)
+
+        assert plan_sync({}, {A: True}, state).abandoned == (A,)
+        assert plan_sync({}, {A: False}, state).already_removed == (A,)
+
+
+class TestAHandRemovalIsRecordedNotErased:
+    """Forgetting used to mean deleting the entry, which left nothing to audit and no way
+    back. The outcome the user sees is unchanged — the show does not return on its own —
+    but the decision is now written down instead of erased."""
+
+    def test_the_entry_survives_as_a_tombstone(self):
+        plan = plan_sync({}, {A: True}, {A: tracked("Silo")})
+
+        state = apply_plan({A: tracked("Silo")}, plan, {}, {}, TODAY)
+
+        assert state[A].status == STATUS_USER_REMOVED
+        assert state[A].title == "Silo"
+        assert state[A].since == TODAY
+
+    def test_a_tombstone_never_comes_back_on_its_own(self):
+        """Rule 3 is intact. Even with something to watch, it stays out."""
+        state = {A: user_removed()}
+
+        plan = plan_sync({}, {A: True}, state)
+
+        assert plan.to_readd == ()
+        assert plan.is_empty
+
+    def test_adding_it_back_by_hand_revives_it(self):
+        state = {A: user_removed("Silo")}
+
+        plan = plan_sync({A: "Silo"}, {A: True}, state)
+        state = apply_plan(state, plan, {A: "Silo"}, {}, "2026-08-01")
+
+        assert plan.kept == (A,)
+        assert state[A].status == STATUS_IN_WATCHLIST
+
+    def test_a_tombstone_is_not_counted_as_a_hand_removal_again(self):
+        """Otherwise every pass would re-report the same removal forever."""
+        plan = plan_sync({}, {A: True}, {A: user_removed()})
+
+        assert plan.abandoned == ()
+        assert plan.deferred == ()
+
+    def test_the_state_file_round_trips_the_new_status(self, tmp_path):
+        path = tmp_path / "state.json"
+        save_state(path, {A: user_removed("Silo")})
+
+        assert load_state(path)[A].status == STATUS_USER_REMOVED
 
 
 class TestApplyPlan:

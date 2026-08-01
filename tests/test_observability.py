@@ -71,13 +71,14 @@ class TestSummaryLine:
         for field in ("watchlist=41", "matched=177", "pending=40", "tracked=177", "+1", "-2"):
             assert field in line
 
-    def test_a_show_that_left_finished_is_counted_apart_from_a_hand_removal(self):
-        """`dropped` is forgotten forever, `left_finished` is still tracked. Conflating the
-        two in the log is what made the Silo regression invisible for six days."""
-        line = Summary(dropped=0, left_finished=1).line()
+    def test_the_three_ways_out_of_the_watchlist_are_counted_apart(self):
+        """Same observation — a show vanished — with three different meanings. Reporting
+        them as one number is what made the Silo regression invisible for six days."""
+        line = Summary(dropped=1, left_finished=2, deferred=3).line()
 
-        assert "dropped=0" in line
-        assert "left_finished=1" in line
+        assert "dropped=1" in line
+        assert "left_finished=2" in line
+        assert "deferred=3" in line
 
 
 class TestDuplicateLogLevel:

@@ -32,7 +32,7 @@ from plexapi.server import PlexServer
 
 import sync
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
@@ -670,6 +670,7 @@ class Summary:
     removed: int = 0
     dropped: int = 0
     left_finished: int = 0
+    deferred: int = 0
     duration: float = 0.0
 
     def line(self) -> str:
@@ -677,7 +678,7 @@ class Summary:
             f"summary: watchlist={self.watchlist} matched={self.matched} "
             f"pending={self.pending} tracked={self.tracked} "
             f"+{self.added} -{self.removed} dropped={self.dropped} "
-            f"left_finished={self.left_finished} "
+            f"left_finished={self.left_finished} deferred={self.deferred} "
             f"duration={self.duration:.1f}s"
         )
 
@@ -807,12 +808,10 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     by_guid: dict[str, object] = {item.guid: item for item in items}
     summary.watchlist = len(watchlist)
 
-    # Everything worth a verdict: what is in the watchlist now, plus what the script took
-    # out earlier and might have to put back.
-    wanted = dict(watchlist)
-    for guid, show in tracked.items():
-        if guid not in wanted and show.status == sync.STATUS_SCRIPT_REMOVED:
-            wanted[guid] = show.title
+    # Which shows need a verdict is a decision, so sync owns it. Asking for too few is
+    # silent: a show that is never judged is indistinguishable from one that could not be
+    # judged, and the rules that turn on "is it finished?" simply never fire for it.
+    wanted = sync.shows_needing_a_verdict(watchlist, tracked)
 
     verdicts, objects, failures = _judge_shows(cfg, server, section_ids, wanted)
     summary.matched = sum(1 for v in verdicts.values() if v is not None)
@@ -850,7 +849,17 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     for guid in plan.to_readd:
         log.info("%s+ %s (has episodes again)", prefix, tracked[guid].title)
     for guid in plan.abandoned:
-        log.info("%s~ %s removed by hand — will not come back", prefix, tracked[guid].title)
+        log.info(
+            "%s~ %s removed by hand — will not come back, recorded in the state file",
+            prefix,
+            tracked[guid].title,
+        )
+    for guid in plan.deferred:
+        log.info(
+            "%s? %s is out of the watchlist but could not be judged — deciding nothing",
+            prefix,
+            tracked[guid].title,
+        )
     for guid in plan.already_removed:
         log.info(
             "%s~ %s left the watchlist already finished — still tracked, can come back",
@@ -875,6 +884,7 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     summary.removed = len(plan.to_remove)
     summary.dropped = len(plan.abandoned)
     summary.left_finished = len(plan.already_removed)
+    summary.deferred = len(plan.deferred)
     summary.tracked = len(tracked)
     summary.duration = time.monotonic() - started
 

@@ -1,8 +1,14 @@
 # ADR-011: Corroborating a Hand-Removal Against the Verdict
 
+> [!WARNING]
+> **Superseded by [ADR-012](./adr-012-never-forget-silently.md).** The decision below was correct in
+> principle and **never ran**: the caller never requested a verdict for the shows it applies to, so
+> the branch was unreachable in production. ADR-012 fixes that, and reverses the no-verdict row of the
+> table. Kept unedited as the record of the first attempt.
+
 ## Status
 
-Accepted
+Superseded by [ADR-012](./adr-012-never-forget-silently.md) on 2026-08-01.
 
 ## Context
 
