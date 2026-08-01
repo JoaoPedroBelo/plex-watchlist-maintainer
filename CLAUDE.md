@@ -2,9 +2,9 @@
 
 ## Overview
 
-A Python script that keeps a Plex watchlist showing only the shows that still have something left to
-watch. A show with nothing left comes out; a show that gains an episode goes back in; a show the user
-removed by hand never returns on its own. It exists because the native `Continue Watching` has a
+A Python script that keeps a Plex watchlist showing only what still has something left to watch —
+movies and shows alike. An item with nothing left comes out; an item that gains something goes back in;
+an item the user removed by hand never returns on its own. It exists because the native `Continue Watching` has a
 16-week window controlled by the server admin, and the user is not the admin.
 
 Two files: `main.py` (I/O and orchestration) and `sync.py` (the pure decision). One JSON state file,
@@ -24,18 +24,23 @@ Plex Watchlist  <──(read + write)──>  script  <──(read)──  Plex 
 > see [ADR-010](./docs/decisions/adr-010-watchlist-as-output.md). There is no playlist. There is no
 > episode selection.
 
-- **Input** — `account.watchlist(libtype="show")` on `plex.tv` (the *Discover* service).
+- **Input** — `account.watchlist()` on `plex.tv` (the *Discover* service). No `libtype`: passing one is
+  what made every film on the watchlist invisible. See
+  [ADR-013](./docs/decisions/adr-013-movies-are-watchlist-items-too.md).
 - **Matching** — `plex.library.search(guid=item.guid, libtype=item.type)`, then filter the results by
-  `librarySectionID` against the configured sections. The query is server-global; the filter is what
-  restricts it. See [ADR-004](./docs/decisions/adr-004-matching-by-guid.md).
-- **The verdict** — "does this show have anything left to watch?", answered from `leafCount` /
-  `viewedLeafCount`, which cost no extra request. With specials excluded those counters include
-  season 0 and cannot be trusted, so the episodes are read instead.
+  `librarySectionID` against the configured sections **of that same type** (`TV_LIBRARY`,
+  `MOVIE_LIBRARY`). The query is server-global; the filter is what restricts it. See
+  [ADR-004](./docs/decisions/adr-004-matching-by-guid.md).
+- **The verdict** — "does this have anything left to watch?". For a show, from `leafCount` /
+  `viewedLeafCount`, which cost no extra request; with specials excluded those counters include
+  season 0 and cannot be trusted, so the episodes are read instead. For a movie, `isPlayed`
+  (`viewCount > 0`), which is already on the search result.
 - **The decision** — `sync.plan_sync()`, pure, no I/O. Takes the watchlist, a verdict per GUID and the
   state; returns a plan.
-- **Output** — `addToWatchlist` / `removeFromWatchlist`, one show at a time, both idempotent.
-- **State** — one JSON file, written atomically. Records every removal the script makes. It is what
-  distinguishes the script's removals from the user's.
+- **Output** — `addToWatchlist` / `removeFromWatchlist`, one item at a time, both idempotent.
+- **State** — one JSON file, written atomically, keyed `items` (`series` is still read). Records every
+  removal the script makes, with the item's type. It is what distinguishes the script's removals from
+  the user's, and the type is what scopes the lookup of an item no longer in the watchlist.
 - **Loop** — in the entrypoint, no cron. Between full passes it polls a cheap watch-history check
   every `POLL_MINUTES`; a positive answer triggers a pass immediately. See
   [ADR-006](./docs/decisions/adr-006-loop-in-the-entrypoint.md) and
@@ -52,7 +57,7 @@ docker compose config                       # validate the compose file without 
 docker compose down                         # stop and remove
 
 DRY_RUN=true docker compose up              # dry run: works everything out, writes nothing
-LOG_LEVEL=DEBUG DRY_RUN=true docker compose up   # diagnosis: per-show verdict
+LOG_LEVEL=DEBUG DRY_RUN=true docker compose up   # diagnosis: per-item verdict
 
 pytest -q                                   # test suite
 pytest -q tests/test_sync.py                # one file
@@ -78,36 +83,43 @@ it would add and remove, and performs no writes.
 The short list that must **never** be violated. Any change that collides with one of these needs an
 ADR before code.
 
-- **A read failure never writes.** If a show cannot be evaluated, its verdict is `None`, and `None`
-  never causes a removal. If any show fails after retries, the whole plan is abandoned: log a
+- **A read failure never writes.** If an item cannot be evaluated, its verdict is `None`, and `None`
+  never causes a removal. If any item fails after retries, the whole plan is abandoned: log a
   `WARNING` and leave the watchlist untouched.
-- **Never remove a show the script cannot see.** Not on the server means no verdict, not "finished".
+- **Never remove an item the script cannot see.** Not on the server means no verdict, not "finished".
+  A movie whose library is not configured is exactly that case: no lookup, no verdict, no write.
 - **The removal brake is not optional.** `MAX_REMOVALS_PER_RUN` caps removals per pass, and a plan
-  that would remove every show in the watchlist is refused regardless of that setting.
+  that would remove every item in the watchlist is refused regardless of that setting.
 - **A corrupt state file raises; it never starts empty.** Starting empty reclassifies every
-  script-removed show as a hand-removal, and those shows stop coming back, silently.
+  script-removed item as a hand-removal, and those items stop coming back, silently.
 - **The state file is written atomically** — temporary file plus rename. A half-written file reads
   back as corrupt and stops the loop.
 - **Pre-release Portuguese status values must keep being read.** `na_watchlist` and
   `removida_pelo_script` map onto the current names on load. Removing that mapping orphans any state
-  file written before the rename.
-- **A show the user removed by hand never comes back on its own.** It was in the watchlist, it had
+  file written before the rename. The same goes for the `series` top-level key, replaced by `items`
+  in [ADR-013](./docs/decisions/adr-013-movies-are-watchlist-items-too.md), and for an entry with no
+  `type`, which is a show.
+- **Movies and shows go through exactly one code path.** Only four places ask which is which: the
+  section resolution, the lookup's `libtype`, the verdict, and the type recorded in the state.
+  Nothing in `sync.py` asks. A movie-only shortcut — "watched, stop looking" — is forbidden: it is
+  also wrong, because `viewCount` returns to zero when the user marks a film unplayed.
+- **An item the user removed by hand never comes back on its own.** It was in the watchlist, it had
   something left to watch, and it is now gone: that can only be the user. Never resurrect it.
 - **Both halves of that rule must be checked, against the verdict and not just the state.** The
   recorded `in_watchlist` status is only true as of the pass that wrote it, so a show finished since
   then still carries it. Absent **and finished** is not a hand-removal: it is recorded as
   `removed_by_script` and stays eligible to return.
-- **Every tracked show must be judged**, not only the ones recorded as `removed_by_script`. A show
+- **Every tracked item must be judged**, not only the ones recorded as `removed_by_script`. An item
   that is never looked up is indistinguishable from one that cannot be judged, so any rule keyed on
   the verdict silently never fires for it. That is how the previous version of the rule above shipped
-  unreachable. The set lives in `sync.shows_needing_a_verdict` and is tested.
+  unreachable. The set lives in `sync.items_needing_a_verdict` and is tested.
 - **Nothing is ever forgotten by deletion, and nothing is decided without evidence.** A hand-removal
   writes a `removed_by_user` tombstone instead of dropping the entry, so the call is auditable and
   reversible. No verdict means no decision: the record is left untouched and the question is asked
   again next pass. See [ADR-012](./docs/decisions/adr-012-never-forget-silently.md).
 - **No changes means no writes.** If the plan is empty, log `no changes` and call no write API.
 - **Nothing of the domain survives an iteration.** Every pass re-authenticates, re-reads the
-  watchlist, the library items and the state. No caching of `Show` objects between iterations —
+  watchlist, the library items and the state. No caching of `Show`/`Movie` objects between iterations —
   `viewCount` and `isPlayed` would be frozen at fetch time. Only the HTTP session and the auth
   notification flag are reused.
 - **The loop only terminates on a configuration error** (exit code 4). Everything else is logged and
@@ -153,8 +165,8 @@ This is a project rule, not a preference.
 
 - **When something does not work, stop speculating and gather real information first.** This script
   has a mode built for exactly that: `LOG_LEVEL=DEBUG DRY_RUN=true`.
-- "Why was this show removed?" is answered by **one line of log**, not by reading code. `DEBUG` emits
-  per show: title, GUID, how it was matched, `ratingKey`, episode counts and the verdict.
+- "Why was this removed?" is answered by **one line of log**, not by reading code. `DEBUG` emits
+  per item: title, GUID, type, how it was matched, `ratingKey`, counts and the verdict.
 - **The summary line reports the plan, not confirmed writes.** A removal that fails with `BadRequest`
   is logged at DEBUG and looks identical to a successful one at `INFO`. To verify a write actually
   landed, read the watchlist back — do not trust `-1` in the summary.

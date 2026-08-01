@@ -10,17 +10,19 @@
 
 ---
 
-Keeps your Plex watchlist showing **only the shows that still have something left to watch**. A show you have
-caught up on drops off by itself; the moment a new episode lands on the server, it comes back.
+Keeps your Plex watchlist showing **only what still has something left to watch** — shows *and* films. A show
+you have caught up on drops off by itself; the moment a new episode lands on the server, it comes back. A film
+you have watched drops off too, and comes back if you ever mark it unplayed.
 
 The watchlist stops being a wish list you have to curate by hand and becomes an accurate answer to "what can I
 actually watch right now".
 
 ## ✨ Features
 
-- **📋 Self-maintaining watchlist**: shows with nothing left to watch are removed, shows that gain an episode are put back
-- **🙅 Respects your choices**: a show *you* removed by hand never comes back on its own
-- **🔍 Exact GUID matching**: watchlist entries are matched to library shows by Plex GUID, never by title
+- **📋 Self-maintaining watchlist**: items with nothing left to watch are removed, items that gain something are put back
+- **🎬 Movies and shows alike**: both halves of the watchlist are maintained by the same rules
+- **🙅 Respects your choices**: an item *you* removed by hand never comes back on its own
+- **🔍 Exact GUID matching**: watchlist entries are matched to library items by Plex GUID, never by title
 - **🧪 Dry run mode**: `DRY_RUN=true` logs every add and remove it would make and writes nothing
 - **🛑 Safety brake**: a bad read cannot empty your watchlist — `MAX_REMOVALS_PER_RUN` aborts the iteration instead
 - **🔒 Token never logged**: `X-Plex-Token` is masked in every log line, including exception text
@@ -52,42 +54,45 @@ Plex Watchlist  <──(read + write)──>  script  <──(read)──  Plex 
                                          └── state.json  [what the script removed]
 ```
 
-Three rules drive everything:
+Three rules drive everything, and none of them asks whether the item is a show or a film:
 
-1. A show with nothing left to watch comes **out** of the watchlist.
-2. A show that gains something to watch goes **back in**.
-3. A show **you** removed by hand is forgotten, and never returns until you add it again.
+1. An item with nothing left to watch comes **out** of the watchlist.
+2. An item that gains something to watch goes **back in** — a new episode, or a film marked unplayed.
+3. An item **you** removed by hand is left alone, and never returns until you add it again.
 
 | Your action                                | Effect                                      |
 | ------------------------------------------ | ------------------------------------------- |
-| Add a show to the watchlist                | The script starts tracking it               |
-| Remove a show from the watchlist yourself  | Recorded as yours — it will not come back    |
+| Add a show or film to the watchlist        | The script starts tracking it               |
+| Remove it from the watchlist yourself      | Recorded as yours — it will not come back    |
 | Watch the last available episode           | The show leaves the watchlist               |
+| Watch a film                               | The film leaves the watchlist               |
+| Mark a film unplayed                       | The film returns to the watchlist           |
 | Mark a show watched at show level          | Plex drops it itself; still tracked, so it comes back |
 | A new episode arrives on the server        | The show returns to the watchlist           |
 
-Rule 3 applies only to a show you removed **while it still had something to watch** — that is the one gesture
-that can only have been you. A show that leaves the watchlist already finished is treated as the script's own
-removal and keeps being tracked, so a later season still brings it back. And when the script cannot tell which
-happened, it decides nothing and asks again next pass rather than guessing.
+Rule 3 applies only to something you removed **while it still had something to watch** — that is the one
+gesture that can only have been you. An item that leaves the watchlist already finished is treated as the
+script's own removal and keeps being tracked, so a later season still brings it back. And when the script
+cannot tell which happened, it decides nothing and asks again next pass rather than guessing.
 
 Nothing is ever erased: a hand-removal is written into the state file as such, so you can see what left and
 when, and put it back if the script got it wrong.
 
-Rule 3 is why there is a state file. To put a show back, the script has to keep looking at shows that are no
+Rule 3 is why there is a state file. To put something back, the script has to keep looking at items that are no
 longer in the watchlist — so the watchlist alone cannot be the record of what to track. The state file is also
 the only thing that distinguishes "the script removed it because it was finished" from "the user pressed
-Remove". **It is not a cache. Lose it and the shows the script removed stop coming back.**
+Remove". **It is not a cache. Lose it and the items the script removed stop coming back.**
 
-Each iteration reads the watchlist, matches every tracked show to the library by GUID, asks the server whether
+Each iteration reads the watchlist, matches every tracked item to the library by GUID, asks the server whether
 anything is unwatched, converges the watchlist, then waits `INTERVAL_MINUTES` and repeats.
 
-That wait is not idle. A full pass is expensive — every tracked show costs a GUID lookup, so a 177-show state
-is 289 requests and about 41 seconds — which is why it cannot simply run every minute. So during the wait the
-script asks one cheap question every `POLL_MINUTES`: *has this account watched anything since the last pass?*
-That is a single request capped at one result, measured at 76-95 ms. When the answer is yes, the pass runs
-immediately. The show you just finished leaves the watchlist in about a minute instead of up to
-`INTERVAL_MINUTES`, and the expensive pass still only runs when there is a reason for it.
+That wait is not idle. A full pass is expensive — every tracked item costs a GUID lookup, so a 177-show state
+is 289 requests and about 41 seconds, and tracking films as well roughly doubles that — which is why it cannot
+simply run every minute. So during the wait the script asks one cheap question every `POLL_MINUTES`: *has this
+account watched anything since the last pass?* That is a single request capped at one result, measured at
+76-95 ms. When the answer is yes, the pass runs immediately. What you just finished leaves the watchlist in
+about a minute instead of up to `INTERVAL_MINUTES`, and the expensive pass still only runs when there is a
+reason for it.
 
 ## 📋 Requirements
 
@@ -95,7 +100,7 @@ immediately. The show you just finished leaves the watchlist in about a minute i
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | A Plex account with a watchlist         | The watchlist lives in Plex's *Discover* service, at account level                                          |
 | A Plex **account** token                | Not a server token. See [setup](docs/project/setup.md)                                                      |
-| A show library using `Plex TV Series`   | With legacy or third-party metadata agents the GUIDs will not match and nothing gets tracked                |
+| Libraries on the Plex agents            | `Plex TV Series` and `Plex Movie`. With legacy or third-party agents the GUIDs will not match and nothing gets tracked |
 | Docker + Docker Compose                 | Runs on `python:3.12-slim` as a non-root user                                                               |
 | `Sync Watch State and Ratings` enabled  | This script decides what to remove based on watch state. If watch state does not sync, its decisions are wrong |
 
@@ -118,8 +123,12 @@ cp .env.example .env
 DRY_RUN=true LOG_LEVEL=DEBUG docker compose up
 ```
 
-Read the output. Every line prefixed `[dry-run] -` is a show it would remove and every `[dry-run] +` is one it
-would add back. When you are happy with it:
+Read the output. Every line prefixed `[dry-run] -` is something it would remove and every `[dry-run] +` is
+something it would add back. **Do this before your first real run in particular**: everything on your watchlist
+that you have already watched — films especially — comes out on that first pass, which is very likely more than
+`MAX_REMOVALS_PER_RUN` allows. The brake will refuse the whole plan until you raise the limit deliberately.
+
+When you are happy with it:
 
 ```bash
 docker compose up -d
@@ -140,9 +149,10 @@ startup; anything invalid logs an ERROR and exits with code 4 rather than guessi
 | `PLEX_SERVER_NAME`     | **yes**  | —                  | Server name exactly as it appears in the app. Required even with `PLEX_BASEURL`              |
 | `PLEX_BASEURL`         | no       | —                  | Connection URL override, e.g. `http://192.168.1.10:32400`. Avoids the Plex relay            |
 | `TV_LIBRARY`           | no       | autodetect         | Comma-separated show libraries. Empty means every library of type `show`                     |
+| `MOVIE_LIBRARY`        | no       | autodetect         | Comma-separated movie libraries. Empty means every library of type `movie`                   |
 | `INTERVAL_MINUTES`     | no       | `360`              | Minutes between full passes. Integer >= 1; never go below 5                                  |
-| `POLL_MINUTES`         | no       | `1`                | Minutes between watch checks — how fast a finished show leaves the watchlist                 |
-| `INCLUDE_SPECIALS`     | no       | `false`            | Whether season 0 counts as something left to watch                                           |
+| `POLL_MINUTES`         | no       | `1`                | Minutes between watch checks — how fast a finished item leaves the watchlist                 |
+| `INCLUDE_SPECIALS`     | no       | `false`            | Whether season 0 counts as something left to watch. Shows only                               |
 | `STATE_PATH`           | no       | `/data/state.json` | Where the tracking state lives. Must be on a volume                                          |
 | `MAX_REMOVALS_PER_RUN` | no       | `25`               | Safety brake. Above this many removals in one pass, the iteration aborts. `0` disables it     |
 | `NOTIFY_WEBHOOK_URL`   | no       | —                  | POST target for authentication and configuration errors only                                  |
@@ -176,22 +186,22 @@ summary: state=failed reason=server-unreachable attempts=3 duration=95.1s
 | ---------------------- | ------------------------------------------------------------- |
 | `server-unreachable`   | The server did not answer after 3 attempts                     |
 | `watchlist-unreachable`| The watchlist read failed                                      |
-| `partial-iteration`    | At least one show could not be evaluated — nothing was written  |
+| `partial-iteration`    | At least one item could not be evaluated — nothing was written  |
 | `removal-brake`        | The plan exceeded `MAX_REMOVALS_PER_RUN` — nothing was written  |
 | `unexpected-exception` | A bug. Logged with a traceback; the loop survives              |
 
-`LOG_LEVEL=DEBUG` answers "why did this show get removed" in one line per show: title, GUID, how it was
+`LOG_LEVEL=DEBUG` answers "why did this get removed" in one line per item: title, GUID, type, how it was
 matched, `ratingKey`, episode counts, and the verdict.
 
 ## 🛡️ Safety properties
 
 The whole design assumes reads can fail and that a bad read must never cost you data:
 
-- **A read failure never writes.** If any show cannot be evaluated, the entire plan is abandoned and the
+- **A read failure never writes.** If any item cannot be evaluated, the entire plan is abandoned and the
   watchlist is left exactly as it was.
-- **An unjudgeable show is never removed.** A show that is not on the server has no verdict, and no verdict
+- **An unjudgeable item is never removed.** Something that is not on the server has no verdict, and no verdict
   means no write.
-- **The brake catches the catastrophic case.** A plan that would remove every show in the watchlist is refused
+- **The brake catches the catastrophic case.** A plan that would remove every item in the watchlist is refused
   outright, regardless of `MAX_REMOVALS_PER_RUN`.
 - **No changes means no writes.** If the watchlist already matches the desired state, nothing is called.
 - **The loop only exits on configuration errors** (code 4). Everything else is logged and retried.

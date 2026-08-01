@@ -19,7 +19,7 @@ graph LR
     end
 
     subgraph pms["Plex Media Server"]
-        LIB["Show libraries<br/>library.search(guid=)"]
+        LIB["Show + movie libraries<br/>library.search(guid=)"]
         COUNT["leafCount / viewedLeafCount"]
     end
 
@@ -44,7 +44,7 @@ flowchart TD
     CONN --> SECT["resolve libraries"]
     SECT -->|"name not on server"| CFG["ConfigError, exit 4"]
     SECT --> READ["read the watchlist"]
-    READ --> WANTED["wanted = watchlist + shows recorded as removed_by_script"]
+    READ --> WANTED["wanted = watchlist + every tracked item except tombstones"]
     WANTED --> JUDGE["for each: match by GUID, then<br/>is anything unwatched?"]
     JUDGE --> FAILED{"any read failed?"}
     FAILED -->|yes| ABORT["abandon the plan<br/>watchlist untouched"]
@@ -128,7 +128,7 @@ sequenceDiagram
     participant P as PMS
 
     L->>S: load_state(STATE_PATH)
-    S-->>L: guid -> ShowState
+    S-->>L: guid -> ItemState
 
     L->>T: MyPlexAccount(token)
     L->>T: account.resource(PLEX_SERVER_NAME)
@@ -136,17 +136,21 @@ sequenceDiagram
     L->>P: connect
     L->>P: library.sections()
 
-    L->>T: account.watchlist(libtype="show")
-    T-->>L: shows (paginated internally)
+    L->>T: account.watchlist()
+    T-->>L: movies + shows (paginated internally)
 
-    loop for each show worth a verdict
-        L->>P: library.search(guid=..., libtype="show")
+    loop for each item worth a verdict
+        L->>P: library.search(guid=..., libtype=item.type)
         P-->>L: candidates
-        Note over L: filter by librarySectionID
-        L->>P: leafCount / viewedLeafCount
-        opt specials excluded and counters say unfinished
-            L->>P: show.unwatched()
-            Note over L: drop season 0
+        Note over L: filter by librarySectionID of that type
+        alt movie
+            L->>P: isPlayed (viewCount)
+        else show
+            L->>P: leafCount / viewedLeafCount
+            opt specials excluded and counters say unfinished
+                L->>P: show.unwatched()
+                Note over L: drop season 0
+            end
         end
     end
 
@@ -155,8 +159,8 @@ sequenceDiagram
     L->>S: removal_brake_reason(plan, ...)
 
     alt not DRY_RUN and the plan holds
-        L->>T: removeFromWatchlist(show) per show
-        L->>T: addToWatchlist(show) per show
+        L->>T: removeFromWatchlist(item) per item
+        L->>T: addToWatchlist(item) per item
         L->>S: save_state (temp file + rename)
     end
 
@@ -168,6 +172,6 @@ sequenceDiagram
     end
 ```
 
-Cost, measured on a 177-show state: one full pass is 289 requests and about 41 s, dominated by the
-per-show GUID lookup. The poll is a single request at 76-95 ms, which is what makes it affordable
+Cost, measured on a 177-show state before movies were handled: one full pass is 289 requests and about
+41 s, dominated by the per-item GUID lookup, and tracking films as well roughly doubles it. The poll is a single request at 76-95 ms, which is what makes it affordable
 once a minute. See [ADR-009](../decisions/adr-009-watch-check.md).

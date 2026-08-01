@@ -72,6 +72,30 @@ class TestTvLibrary:
         assert cfg.tv_libraries == ("TV Shows", "Anime")
 
 
+class TestMovieLibraries:
+    """Same parser as TV_LIBRARY, and it has to stay that way: two variables parsed by two
+    slightly different rules is a configuration error waiting to be written by hand."""
+
+    def test_empty_means_autodetect(self, base_env):
+        assert load_config(base_env).movie_libraries == ()
+
+    def test_accepts_a_comma_separated_list(self, base_env):
+        cfg = load_config({**base_env, "MOVIE_LIBRARY": "Films,4K Films"})
+
+        assert cfg.movie_libraries == ("Films", "4K Films")
+
+    def test_trims_whitespace_and_drops_empty_entries(self, base_env):
+        cfg = load_config({**base_env, "MOVIE_LIBRARY": " Films , , 4K Films "})
+
+        assert cfg.movie_libraries == ("Films", "4K Films")
+
+    def test_the_two_lists_are_independent(self, base_env):
+        cfg = load_config({**base_env, "TV_LIBRARY": "Anime", "MOVIE_LIBRARY": "Films"})
+
+        assert cfg.tv_libraries == ("Anime",)
+        assert cfg.movie_libraries == ("Films",)
+
+
 class TestBooleans:
     @pytest.mark.parametrize("raw", ["true", "TRUE", "1", "yes", "on"])
     def test_accepts_truthy_spellings(self, base_env, raw):

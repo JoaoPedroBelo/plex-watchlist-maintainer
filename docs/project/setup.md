@@ -41,8 +41,8 @@ The script needs a **Plex account token**, not a server token. This distinction 
 source of setup errors.
 
 The account token authenticates against `plex.tv` and is what grants access to the watchlist
-(`account.watchlist(libtype="show")`). A server access token authenticates against one specific Plex
-Media Server and **will not work** — startup fails at the watchlist read.
+(`account.watchlist()`). A server access token authenticates against one specific Plex Media Server
+and **will not work** — startup fails at the watchlist read.
 
 > **Careful with the widely repeated recipe.** "Open an episode → `Get Info` → `View XML` and read
 > `X-Plex-Token` from the URL" typically gives you the access token for *that server*, not the
@@ -139,9 +139,12 @@ hand-removed and will forget permanently.
 
 ### If `matched=0` with a non-empty watchlist
 
-In order of likelihood: the token is a server token, not an account token; the library does not use
-the `Plex TV Series` agent; `TV_LIBRARY` names a library that does not hold these shows. Nothing is
-written in this state.
+In order of likelihood: the token is a server token, not an account token; the libraries do not use
+the `Plex TV Series` and `Plex Movie` agents; `TV_LIBRARY` or `MOVIE_LIBRARY` names a library that
+does not hold these items. Nothing is written in this state.
+
+If only the *films* go unmatched, the movie half is the one to check: the startup line reports the
+resolved libraries per type, and `movie: (none)` there is the whole answer.
 
 ## Step 6 — Enable writes
 

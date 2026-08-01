@@ -18,15 +18,16 @@ from sync import (
     STATUS_IN_WATCHLIST,
     STATUS_SCRIPT_REMOVED,
     STATUS_USER_REMOVED,
-    ShowState,
+    ItemRef,
+    ItemState,
     StateError,
     SyncPlan,
     apply_plan,
+    items_needing_a_verdict,
     load_state,
     plan_sync,
     removal_brake_reason,
     save_state,
-    shows_needing_a_verdict,
 )
 
 A = "plex://show/aaa"
@@ -35,40 +36,44 @@ C = "plex://show/ccc"
 TODAY = "2026-07-25"
 
 
-def tracked(title: str = "Show") -> ShowState:
-    return ShowState(title, STATUS_IN_WATCHLIST, TODAY)
+def ref(title: str = "Show", item_type: str = "show") -> ItemRef:
+    return ItemRef(title, item_type)
 
 
-def removed(title: str = "Show") -> ShowState:
-    return ShowState(title, STATUS_SCRIPT_REMOVED, TODAY)
+def tracked(title: str = "Show") -> ItemState:
+    return ItemState(title, STATUS_IN_WATCHLIST, TODAY)
 
 
-def user_removed(title: str = "Show") -> ShowState:
-    return ShowState(title, STATUS_USER_REMOVED, TODAY)
+def removed(title: str = "Show") -> ItemState:
+    return ItemState(title, STATUS_SCRIPT_REMOVED, TODAY)
+
+
+def user_removed(title: str = "Show") -> ItemState:
+    return ItemState(title, STATUS_USER_REMOVED, TODAY)
 
 
 class TestRuleOneFinishedShowsLeave:
     def test_a_fully_watched_show_is_removed(self):
-        plan = plan_sync({A: "Andor"}, {A: False}, {A: tracked()})
+        plan = plan_sync({A: ref("Andor")}, {A: False}, {A: tracked()})
 
         assert plan.to_remove == (A,)
         assert plan.to_readd == ()
 
     def test_a_show_with_something_left_stays(self):
-        plan = plan_sync({A: "Andor"}, {A: True}, {A: tracked()})
+        plan = plan_sync({A: ref("Andor")}, {A: True}, {A: tracked()})
 
         assert plan.to_remove == ()
         assert plan.kept == (A,)
 
     def test_a_show_new_to_the_watchlist_is_picked_up(self):
         """The user added it by hand; there is no state for it yet."""
-        plan = plan_sync({A: "Andor"}, {A: True}, {})
+        plan = plan_sync({A: ref("Andor")}, {A: True}, {})
 
         assert plan.kept == (A,)
         assert plan.to_remove == ()
 
     def test_a_show_added_by_hand_and_already_finished_is_removed(self):
-        plan = plan_sync({A: "Andor"}, {A: False}, {})
+        plan = plan_sync({A: ref("Andor")}, {A: False}, {})
 
         assert plan.to_remove == (A,)
 
@@ -115,10 +120,10 @@ class TestRuleThreeHandRemovalIsFinal:
         assert later.is_empty
 
     def test_adding_it_back_by_hand_starts_tracking_again(self):
-        plan = plan_sync({A: "Andor"}, {A: True}, {})
+        plan = plan_sync({A: ref("Andor")}, {A: True}, {})
 
         assert plan.kept == (A,)
-        state = apply_plan({}, plan, {A: "Andor"}, {}, TODAY)
+        state = apply_plan({}, plan, {A: ref("Andor")}, {}, TODAY)
         assert state[A].status == STATUS_IN_WATCHLIST
 
     def test_a_script_removal_is_not_mistaken_for_a_hand_removal(self):
@@ -144,23 +149,23 @@ class TestEveryTrackedShowGetsAVerdict:
     def test_a_vanished_show_is_still_judged(self):
         state = {A: tracked("Silo")}
 
-        assert shows_needing_a_verdict({}, state) == {A: "Silo"}
+        assert items_needing_a_verdict({}, state) == {A: ref("Silo")}
 
     def test_the_watchlist_is_always_included(self):
-        assert shows_needing_a_verdict({A: "Andor"}, {}) == {A: "Andor"}
+        assert items_needing_a_verdict({A: ref("Andor")}, {}) == {A: ref("Andor")}
 
     def test_script_removed_shows_are_included_so_they_can_come_back(self):
-        assert shows_needing_a_verdict({}, {A: removed("Andor")}) == {A: "Andor"}
+        assert items_needing_a_verdict({}, {A: removed("Andor")}) == {A: ref("Andor")}
 
     def test_the_live_title_wins_over_the_recorded_one(self):
         state = {A: tracked("Old Title")}
 
-        assert shows_needing_a_verdict({A: "Andor"}, state) == {A: "Andor"}
+        assert items_needing_a_verdict({A: ref("Andor")}, state) == {A: ref("Andor")}
 
     def test_a_tombstone_is_never_judged(self):
         """It cannot come back on its own, so paying a GUID lookup for it every pass would
         be a cost that only grows."""
-        assert shows_needing_a_verdict({}, {A: user_removed("Silo")}) == {}
+        assert items_needing_a_verdict({}, {A: user_removed("Silo")}) == {}
 
 
 class TestAFinishedShowThatLeftTheWatchlistIsNotAHandRemoval:
@@ -222,13 +227,13 @@ class TestAFinishedShowThatLeftTheWatchlistIsNotAHandRemoval:
 class TestUnjudgedShowsAreNeverWritten:
     def test_a_show_missing_from_the_server_is_not_removed(self):
         """Not on the server is not the same as finished. The admin may not have it yet."""
-        plan = plan_sync({A: "Andor"}, {A: None}, {A: tracked()})
+        plan = plan_sync({A: ref("Andor")}, {A: None}, {A: tracked()})
 
         assert plan.to_remove == ()
         assert plan.unjudged == (A,)
 
     def test_a_failed_read_never_removes_anything(self):
-        plan = plan_sync({A: "Andor", B: "Ballard"}, {A: None, B: None}, {})
+        plan = plan_sync({A: ref("Andor"), B: ref("Ballard")}, {A: None, B: None}, {})
 
         assert plan.to_remove == ()
         assert plan.write_count == 0
@@ -293,8 +298,8 @@ class TestAHandRemovalIsRecordedNotErased:
     def test_adding_it_back_by_hand_revives_it(self):
         state = {A: user_removed("Silo")}
 
-        plan = plan_sync({A: "Silo"}, {A: True}, state)
-        state = apply_plan(state, plan, {A: "Silo"}, {}, "2026-08-01")
+        plan = plan_sync({A: ref("Silo")}, {A: True}, state)
+        state = apply_plan(state, plan, {A: ref("Silo")}, {}, "2026-08-01")
 
         assert plan.kept == (A,)
         assert state[A].status == STATUS_IN_WATCHLIST
@@ -315,9 +320,9 @@ class TestAHandRemovalIsRecordedNotErased:
 
 class TestApplyPlan:
     def test_a_removal_is_recorded_as_script_removed(self):
-        plan = plan_sync({A: "Andor"}, {A: False}, {A: tracked()})
+        plan = plan_sync({A: ref("Andor")}, {A: False}, {A: tracked()})
 
-        state = apply_plan({A: tracked()}, plan, {A: "Andor"}, {}, TODAY)
+        state = apply_plan({A: tracked()}, plan, {A: ref("Andor")}, {}, TODAY)
 
         assert state[A].status == STATUS_SCRIPT_REMOVED
         assert state[A].since == TODAY
@@ -325,30 +330,30 @@ class TestApplyPlan:
     def test_a_readd_goes_back_to_tracked(self):
         plan = plan_sync({}, {A: True}, {A: removed("Andor")})
 
-        state = apply_plan({A: removed("Andor")}, plan, {}, {A: "Andor"}, TODAY)
+        state = apply_plan({A: removed("Andor")}, plan, {}, {A: ref("Andor")}, TODAY)
 
         assert state[A].status == STATUS_IN_WATCHLIST
         assert state[A].title == "Andor"
 
     def test_the_input_state_is_never_mutated(self):
         original = {A: tracked()}
-        plan = plan_sync({A: "Andor"}, {A: False}, original)
+        plan = plan_sync({A: ref("Andor")}, {A: False}, original)
 
-        apply_plan(original, plan, {A: "Andor"}, {}, TODAY)
+        apply_plan(original, plan, {A: ref("Andor")}, {}, TODAY)
 
         assert original[A].status == STATUS_IN_WATCHLIST
 
     def test_titles_are_kept_fresh_for_readable_logs(self):
-        plan = plan_sync({A: "Andor (2022)"}, {A: True}, {A: tracked("Andor")})
+        plan = plan_sync({A: ref("Andor (2022)")}, {A: True}, {A: tracked("Andor")})
 
-        state = apply_plan({A: tracked("Andor")}, plan, {A: "Andor (2022)"}, {}, TODAY)
+        state = apply_plan({A: tracked("Andor")}, plan, {A: ref("Andor (2022)")}, {}, TODAY)
 
         assert state[A].title == "Andor (2022)"
 
     def test_a_full_cycle_converges(self):
         """Watched to the end, taken out, new season, back in — and idempotent at rest."""
-        state: dict[str, ShowState] = {}
-        watchlist = {A: "Andor"}
+        state: dict[str, ItemState] = {}
+        watchlist = {A: ref("Andor")}
 
         # In the watchlist, still something to watch.
         plan = plan_sync(watchlist, {A: True}, state)
@@ -368,8 +373,8 @@ class TestApplyPlan:
         # New season lands: back in.
         plan = plan_sync(watchlist, {A: True}, state)
         assert plan.to_readd == (A,)
-        state = apply_plan(state, plan, watchlist, {A: "Andor"}, TODAY)
-        watchlist = {A: "Andor"}
+        state = apply_plan(state, plan, watchlist, {A: ref("Andor")}, TODAY)
+        watchlist = {A: ref("Andor")}
 
         # At rest again.
         assert plan_sync(watchlist, {A: True}, state).is_empty
@@ -421,8 +426,8 @@ class TestStatePersistence:
 
         raw = json.loads(path.read_text(encoding="utf-8"))
 
-        assert raw["series"][A]["title"] == "Andor"
-        assert raw["series"][A]["status"] == STATUS_SCRIPT_REMOVED
+        assert raw["items"][A]["title"] == "Andor"
+        assert raw["items"][A]["status"] == STATUS_SCRIPT_REMOVED
 
     def test_a_corrupt_file_raises_instead_of_starting_empty(self, tmp_path):
         """Starting empty would turn every script-removed show into a hand-removal, so
@@ -488,7 +493,7 @@ class TestStatePersistence:
 
         raw = json.loads(path.read_text(encoding="utf-8"))
         assert raw["version"] == 1
-        assert raw["series"][A]["status"] == STATUS_IN_WATCHLIST
+        assert raw["items"][A]["status"] == STATUS_IN_WATCHLIST
 
     def test_the_write_is_atomic_and_leaves_no_temporary_behind(self, tmp_path):
         path = tmp_path / "state.json"
