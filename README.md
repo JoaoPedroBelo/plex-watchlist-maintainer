@@ -154,7 +154,7 @@ startup; anything invalid logs an ERROR and exits with code 4 rather than guessi
 | `POLL_MINUTES`         | no       | `1`                | Minutes between watch checks — how fast a finished item leaves the watchlist                 |
 | `INCLUDE_SPECIALS`     | no       | `false`            | Whether season 0 counts as something left to watch. Shows only                               |
 | `STATE_PATH`           | no       | `/data/state.json` | Where the tracking state lives. Must be on a volume                                          |
-| `MAX_REMOVALS_PER_RUN` | no       | `25`               | Safety brake. Above this many removals in one pass, the iteration aborts. `0` disables it     |
+| `MAX_REMOVALS_PER_RUN` | no       | `25`               | Safety brake. Above this many removals in one pass, the iteration aborts. `0` lifts this limit only — emptying the watchlist is always refused |
 | `NOTIFY_WEBHOOK_URL`   | no       | —                  | POST target for authentication and configuration errors only                                  |
 | `DRY_RUN`              | no       | `false`            | Work everything out, log it, write nothing                                                    |
 | `LOG_LEVEL`            | no       | `INFO`             | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`                                          |
@@ -202,7 +202,7 @@ The whole design assumes reads can fail and that a bad read must never cost you 
 - **An unjudgeable item is never removed.** Something that is not on the server has no verdict, and no verdict
   means no write.
 - **The brake catches the catastrophic case.** A plan that would remove every item in the watchlist is refused
-  outright, regardless of `MAX_REMOVALS_PER_RUN`.
+  outright, regardless of `MAX_REMOVALS_PER_RUN` — setting it to `0` lifts the per-pass limit, not this.
 - **No changes means no writes.** If the watchlist already matches the desired state, nothing is called.
 - **The loop only exits on configuration errors** (code 4). Everything else is logged and retried.
 - **Authentication failures back off for 6 hours** and notify once, rather than hammering the API.

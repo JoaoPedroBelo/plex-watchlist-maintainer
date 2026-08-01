@@ -96,8 +96,11 @@ other option and why it exists. Two worth setting deliberately:
 
 - `PLEX_BASEURL` — the server's local URL, to avoid the Plex relay. It does **not** replace
   `PLEX_SERVER_NAME`: the server's access token is still resolved through the name.
-- `MAX_REMOVALS_PER_RUN` — leave it at the default of 25. It is the brake that stops a bad read from
-  emptying your watchlist in one pass. `0` disables it.
+- `MAX_REMOVALS_PER_RUN` — leave it at the default of 25 once you are past the first pass. It is the
+  brake that stops a bad read from emptying your watchlist. `0` lifts the per-pass limit only: a plan
+  that would remove *every* item is refused whatever this is set to.
+- Expect to raise it once, deliberately, for the first real pass: everything on the watchlist you
+  have already watched comes out at once, which is normally well above 25.
 
 ## Step 4 — Back up your watchlist
 

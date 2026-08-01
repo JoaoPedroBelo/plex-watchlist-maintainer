@@ -89,7 +89,9 @@ ADR before code.
 - **Never remove an item the script cannot see.** Not on the server means no verdict, not "finished".
   A movie whose library is not configured is exactly that case: no lookup, no verdict, no write.
 - **The removal brake is not optional.** `MAX_REMOVALS_PER_RUN` caps removals per pass, and a plan
-  that would remove every item in the watchlist is refused regardless of that setting.
+  that would remove every item in the watchlist is refused regardless of that setting — including
+  when it is `0`. The catastrophic guard must stay *above* the `max_removals <= 0` early return in
+  `removal_brake_reason`; below it, turning the knob off silently disarmed both.
 - **A corrupt state file raises; it never starts empty.** Starting empty reclassifies every
   script-removed item as a hand-removal, and those items stop coming back, silently.
 - **The state file is written atomically** — temporary file plus rename. A half-written file reads

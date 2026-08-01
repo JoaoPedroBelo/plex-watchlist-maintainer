@@ -402,10 +402,26 @@ class TestRemovalBrake:
         assert reason is not None
         assert "ALL" in reason
 
-    def test_the_brake_can_be_turned_off(self):
+    def test_the_per_pass_limit_can_be_turned_off(self):
         plan = SyncPlan(to_remove=tuple(f"g{n}" for n in range(50)))
 
-        assert removal_brake_reason(plan, watchlist_size=50, max_removals=0) is None
+        assert removal_brake_reason(plan, watchlist_size=177, max_removals=0) is None
+
+    def test_turning_the_limit_off_does_not_disarm_the_catastrophic_guard(self):
+        """MAX_REMOVALS_PER_RUN=0 is a tuning knob, not a kill switch for the whole brake.
+        It used to be both: the early return sat above the empties-the-watchlist check, so
+        anyone who raised the limit out of the way also lost the guard that exists for the
+        one failure this program can never undo."""
+        plan = SyncPlan(to_remove=tuple(f"g{n}" for n in range(50)))
+
+        reason = removal_brake_reason(plan, watchlist_size=50, max_removals=0)
+
+        assert reason is not None
+        assert "ALL" in reason
+
+    def test_an_empty_watchlist_is_not_a_catastrophe(self):
+        """Nothing in, nothing out. The guard must not fire on a plan that removes zero."""
+        assert removal_brake_reason(SyncPlan(), watchlist_size=0, max_removals=0) is None
 
 
 class TestStatePersistence:

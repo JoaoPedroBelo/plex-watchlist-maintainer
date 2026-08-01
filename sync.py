@@ -382,17 +382,23 @@ def removal_brake_reason(plan: SyncPlan, watchlist_size: int, max_removals: int)
     The watchlist is the user's own curated list. A bug that decides every item is
     finished would empty it in one pass, and the only way back is the backup file. The
     brake makes that failure loud instead of silent.
+
+    Two separate guards, and only one of them can be switched off. `MAX_REMOVALS_PER_RUN`
+    is a tuning knob: how large a legitimate removal may be before it wants a human. The
+    catastrophic case — a plan that empties the watchlist — is not a matter of degree, and
+    is refused whatever that knob says. It used to sit behind the `max_removals <= 0`
+    early return, so setting the knob to 0 silently disarmed both.
     """
+    if watchlist_size and len(plan.to_remove) == watchlist_size:
+        return (
+            f"the plan removes ALL {watchlist_size} items from the watchlist, which is "
+            "almost certainly a read error. Nothing was written"
+        )
     if max_removals <= 0:
         return None
     if len(plan.to_remove) > max_removals:
         return (
             f"the plan removes {len(plan.to_remove)} items at once, above the limit of "
             f"{max_removals} (MAX_REMOVALS_PER_RUN). Nothing was written"
-        )
-    if watchlist_size and len(plan.to_remove) == watchlist_size:
-        return (
-            f"the plan removes ALL {watchlist_size} items from the watchlist, which is "
-            "almost certainly a read error. Nothing was written"
         )
     return None
