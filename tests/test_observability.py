@@ -14,9 +14,9 @@ from conftest import FakeSection, FakeServer
 
 from main import (
     SLOW_ITERATION_FLOOR_SECONDS,
-    SLOW_ITERATION_SECONDS_PER_SHOW,
+    SLOW_ITERATION_SECONDS_PER_ITEM,
     Summary,
-    match_show,
+    match_item,
     setup_logging,
     slow_iteration_budget,
 )
@@ -45,7 +45,7 @@ class TestSlowIterationBudget:
         assert slow_iteration_budget(5) == SLOW_ITERATION_FLOOR_SECONDS
 
     def test_the_budget_scales_with_the_number_of_shows(self):
-        assert slow_iteration_budget(200) == 200 * SLOW_ITERATION_SECONDS_PER_SHOW
+        assert slow_iteration_budget(200) == 200 * SLOW_ITERATION_SECONDS_PER_ITEM
 
     def test_a_real_177_show_iteration_is_not_flagged_as_slow(self):
         """Measured against the real server: 177 shows in 146 s and 152 s. A flat 60 s
@@ -57,7 +57,7 @@ class TestSlowIterationBudget:
         assert slow_iteration_budget(177) < 177 * 3
 
     def test_the_floor_wins_only_while_it_is_larger(self):
-        crossover = SLOW_ITERATION_FLOOR_SECONDS / SLOW_ITERATION_SECONDS_PER_SHOW
+        crossover = SLOW_ITERATION_FLOOR_SECONDS / SLOW_ITERATION_SECONDS_PER_ITEM
         assert slow_iteration_budget(int(crossover) + 10) > SLOW_ITERATION_FLOOR_SECONDS
 
 
@@ -97,7 +97,7 @@ class TestDuplicateLogLevel:
             results=[FakeShow(100, 3, 8, 8), FakeShow(200, 7, 8, 8)],
         )
 
-        show, method = match_show(server, item, {3, 7})
+        show, method = match_item(server, item, {"show": {3, 7}})
 
         assert method == "guid"
         assert show.ratingKey in (100, 200)
@@ -113,7 +113,7 @@ class TestDuplicateLogLevel:
             results=[FakeShow(100, 3, 23, 2), FakeShow(200, 7, 18, 18)],
         )
 
-        show, _ = match_show(server, item, {3, 7})
+        show, _ = match_item(server, item, {"show": {3, 7}})
 
         assert show.ratingKey == 100  # most episodes still wins
         warnings = [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
@@ -129,7 +129,7 @@ class TestDuplicateLogLevel:
             results=[FakeShow(100, 3, 23, 22), FakeShow(200, 7, 18, 18)],
         )
 
-        show, _ = match_show(server, item, {3, 7})
+        show, _ = match_item(server, item, {"show": {3, 7}})
 
         assert show.ratingKey == 100
         assert not [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
@@ -138,7 +138,7 @@ class TestDuplicateLogLevel:
         item = FakeWatchlistItem()
         server = FakeServer(sections=[FakeSection(3, "TV Shows")], results=[FakeShow(100, 3, 8, 4)])
 
-        match_show(server, item, {3})
+        match_item(server, item, {"show": {3}})
 
         assert not any("duplicate" in r.getMessage() for r in caplog_at_debug.records)
 

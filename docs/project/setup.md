@@ -41,8 +41,8 @@ The script needs a **Plex account token**, not a server token. This distinction 
 source of setup errors.
 
 The account token authenticates against `plex.tv` and is what grants access to the watchlist
-(`account.watchlist(libtype="show")`). A server access token authenticates against one specific Plex
-Media Server and **will not work** — startup fails at the watchlist read.
+(`account.watchlist()`). A server access token authenticates against one specific Plex Media Server
+and **will not work** — startup fails at the watchlist read.
 
 > **Careful with the widely repeated recipe.** "Open an episode → `Get Info` → `View XML` and read
 > `X-Plex-Token` from the URL" typically gives you the access token for *that server*, not the
@@ -96,8 +96,11 @@ other option and why it exists. Two worth setting deliberately:
 
 - `PLEX_BASEURL` — the server's local URL, to avoid the Plex relay. It does **not** replace
   `PLEX_SERVER_NAME`: the server's access token is still resolved through the name.
-- `MAX_REMOVALS_PER_RUN` — leave it at the default of 25. It is the brake that stops a bad read from
-  emptying your watchlist in one pass. `0` disables it.
+- `MAX_REMOVALS_PER_RUN` — leave it at the default of 25 once you are past the first pass. It is the
+  brake that stops a bad read from emptying your watchlist. `0` lifts the per-pass limit only: a plan
+  that would remove *every* item is refused whatever this is set to.
+- Expect to raise it once, deliberately, for the first real pass: everything on the watchlist you
+  have already watched comes out at once, which is normally well above 25.
 
 ## Step 4 — Back up your watchlist
 
@@ -139,9 +142,12 @@ hand-removed and will forget permanently.
 
 ### If `matched=0` with a non-empty watchlist
 
-In order of likelihood: the token is a server token, not an account token; the library does not use
-the `Plex TV Series` agent; `TV_LIBRARY` names a library that does not hold these shows. Nothing is
-written in this state.
+In order of likelihood: the token is a server token, not an account token; the libraries do not use
+the `Plex TV Series` and `Plex Movie` agents; `TV_LIBRARY` or `MOVIE_LIBRARY` names a library that
+does not hold these items. Nothing is written in this state.
+
+If only the *films* go unmatched, the movie half is the one to check: the startup line reports the
+resolved libraries per type, and `movie: (none)` there is the whole answer.
 
 ## Step 6 — Enable writes
 

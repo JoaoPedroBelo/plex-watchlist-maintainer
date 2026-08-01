@@ -39,9 +39,9 @@ Decision logic goes in `sync.py`. I/O functions are thin: they call, handle exce
 ```python
 # Pure: testable with plain dicts, no network mocks, no fixtures.
 def plan_sync(
-    watchlist: dict[str, str],
+    watchlist: dict[str, ItemRef],
     has_pending: dict[str, bool | None],
-    state: dict[str, ShowState],
+    state: dict[str, ItemState],
 ) -> SyncPlan: ...
 
 
@@ -87,12 +87,12 @@ Never alter a list, dict or set received as an argument. Return new structures.
 
 ```python
 # Wrong
-def apply(state: dict[str, ShowState], plan: SyncPlan) -> None:
+def apply(state: dict[str, ItemState], plan: SyncPlan) -> None:
     for guid in plan.abandoned:
         del state[guid]
 
 # Right
-def apply_plan(state: dict[str, ShowState], plan: SyncPlan, ...) -> dict[str, ShowState]:
+def apply_plan(state: dict[str, ItemState], plan: SyncPlan, ...) -> dict[str, ItemState]:
     updated = dict(state)
     for guid in plan.abandoned:
         updated.pop(guid, None)
@@ -107,16 +107,19 @@ change.
 Under 50 lines, one responsibility, at most three levels of indentation. Validate and leave at the top.
 
 ```python
-def show_has_pending(show, include_specials: bool) -> bool:
-    leaf = getattr(show, "leafCount", None) or 0
-    viewed = getattr(show, "viewedLeafCount", None) or 0
+def item_has_pending(found, include_specials: bool) -> bool:
+    if found.type == "movie":
+        return not found.isPlayed
+
+    leaf = getattr(found, "leafCount", None) or 0
+    viewed = getattr(found, "viewedLeafCount", None) or 0
 
     if include_specials:
         return viewed < leaf
     if viewed >= leaf:
         return False
 
-    unwatched = with_retries(lambda: show.unwatched(), f"unwatched episodes of {show.title}")
+    unwatched = with_retries(lambda: found.unwatched(), f"unwatched episodes of {found.title}")
     return any(getattr(ep, "seasonNumber", None) != SEASON_SPECIALS for ep in unwatched)
 ```
 

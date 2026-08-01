@@ -36,27 +36,30 @@ below `# Plex adapters`. Above it, functions are testable without a server.
 ## One pass
 
 1. **Load the state** from `STATE_PATH`. A missing file is an empty state — the first run. A corrupt
-   file raises, because starting empty would reclassify every script-removed show as a hand-removal.
+   file raises, because starting empty would reclassify every script-removed item as a hand-removal.
 2. **Connect.** `MyPlexAccount(token)`, then `account.resource(PLEX_SERVER_NAME)` to resolve that
    server's access token, then connect. `PLEX_BASEURL` overrides only the URL, never the identity —
    which is why `PLEX_SERVER_NAME` stays required even when it is set.
-3. **Resolve the libraries.** The sections named in `TV_LIBRARY`, or every section of type `show`. A
-   name the server does not have is a configuration error (exit 4), because it is a typo.
-4. **Read the watchlist** — `account.watchlist(libtype="show")`, never with `maxresults`.
-5. **Decide what needs a verdict** — `sync.shows_needing_a_verdict`. Everything in the watchlist now,
-   plus every tracked show except tombstones. Judging the whole state is what lets a show come back
-   when it gains an episode, and what keeps the vanished-show rules from silently never firing.
-6. **Judge each one.** Match by GUID, filter to the configured sections, then ask whether anything is
-   unwatched. A show that cannot be matched or read gets `None`.
-7. **Abort if anything failed.** One unreadable show raises `PartialIterationError` and the pass
+3. **Resolve the libraries**, per type. The sections named in `TV_LIBRARY` or every section of type
+   `show`, and the same for `MOVIE_LIBRARY` and type `movie`. Having no library of one type is fine;
+   having neither is a configuration error, as is a name the server does not have (exit 4).
+4. **Read the watchlist** — `account.watchlist()`, with neither `libtype` nor `maxresults`. Omitting
+   `libtype` is what returns movies as well as shows ([ADR-013](../decisions/adr-013-movies-are-watchlist-items-too.md)).
+5. **Decide what needs a verdict** — `sync.items_needing_a_verdict`. Everything in the watchlist now,
+   plus every tracked item except tombstones. Judging the whole state is what lets an item come back
+   when it gains something, and what keeps the vanished-item rules from silently never firing.
+6. **Judge each one.** Match by GUID scoped to the item's own `libtype`, filter to the configured
+   sections of that type, then ask whether anything is unwatched — the counters for a show,
+   `isPlayed` for a movie. An item that cannot be matched or read gets `None`.
+7. **Abort if anything failed.** One unreadable item raises `PartialIterationError` and the pass
    writes nothing. A read failure must never cause a removal.
 8. **Plan** with `sync.plan_sync()`, then check the brake.
 9. **Write**: remove, add, then save the state. In `DRY_RUN` steps 9 is skipped entirely and the plan
    is logged with a `[dry-run]` prefix.
 10. **Summarise** on one greppable line, then wait.
 
-A full pass costs roughly one GUID lookup per tracked show. Measured on a 177-show state: 289
-requests, about 41 seconds.
+A full pass costs roughly one GUID lookup per tracked item. Measured on a 177-show state before movies
+were handled: 289 requests, about 41 seconds. Tracking films as well roughly doubles both.
 
 ## The decision, precisely
 
@@ -90,22 +93,22 @@ it: a show finished after that pass still reads as `in_watchlist`.
 Two properties make the whole thing safe, both from
 [ADR-012](../decisions/adr-012-never-forget-silently.md):
 
-- **Every tracked show is judged.** `sync.shows_needing_a_verdict` returns the watchlist plus every
-  tracked show except tombstones. Leaving one out is silent — an unasked question is indistinguishable
+- **Every tracked item is judged.** `sync.items_needing_a_verdict` returns the watchlist plus every
+  tracked item except tombstones. Leaving one out is silent — an unasked question is indistinguishable
   from an unanswerable one — and doing so once made the `already_removed` rule unreachable in
   production while its unit tests passed.
 - **Nothing is deleted.** `abandoned` writes a `removed_by_user` tombstone rather than dropping the
   entry, so a wrong call can be seen and undone. Tombstones are skipped when building the verdict set,
   so they cost nothing per pass.
 
-`unjudged` is the safety property that matters most. A show that is not on the server is not a
-finished show, and a failed read is not evidence of anything.
+`unjudged` is the safety property that matters most. An item that is not on the server is not a
+finished item, and a failed read is not evidence of anything.
 
 ## Why the state file is not a cache
 
 A cache can be deleted. This cannot:
 
-- Delete it and every show the script removed looks like a hand-removal, so none of them ever come
+- Delete it and every item the script removed looks like a hand-removal, so none of them ever come
   back. The user's watchlist is silently and permanently poorer.
 - It is therefore written atomically — a temporary file plus a rename — because a half-written file
   reads back as corrupt and stops the loop.
@@ -117,9 +120,16 @@ exactly what the script believes:
 ```json
 {
   "version": 1,
-  "series": {
+  "items": {
+    "plex://movie/5d776831880197001ec91d1f": {
+      "title": "Heat",
+      "type": "movie",
+      "status": "removed_by_script",
+      "since": "2026-08-01"
+    },
     "plex://show/5d9c07eb0aaccd001f8ebabd": {
       "title": "World War II in HD Colour",
+      "type": "show",
       "status": "removed_by_script",
       "since": "2026-07-25"
     }
@@ -132,16 +142,20 @@ There are three statuses:
 | Status              | Meaning                                                                       |
 | ------------------- | ----------------------------------------------------------------------------- |
 | `in_watchlist`      | In the watchlist with something left to watch, as of the pass that wrote it     |
-| `removed_by_script` | Finished and out of the watchlist. Judged every pass, and comes back when it gains an episode |
+| `removed_by_script` | Finished and out of the watchlist. Judged every pass, and comes back when it gains an episode or is marked unplayed |
 | `removed_by_user`   | A tombstone. Never judged and never re-added, but the record and its date survive |
 
 Status values written before the project was published were Portuguese (`na_watchlist`,
-`removida_pelo_script`). They are still accepted on load and rewritten on the next save. A file
-containing `removed_by_user` cannot be read by versions before 1.2.0, which reject it as corrupt.
+`removida_pelo_script`). They are still accepted on load and rewritten on the next save. So is the
+`series` top-level key, replaced by `items` in 1.3.0, and an entry with no `type`, which is a show.
+
+Downgrading is the direction that breaks. A file containing `removed_by_user` cannot be read by
+versions before 1.2.0, and one keyed `items` cannot be read by versions before 1.3.0 — both reject it
+as corrupt.
 
 ## The loop, and why it does not just sleep
 
-A full pass is too expensive to run every minute, but waiting out `INTERVAL_MINUTES` means a show you
+A full pass is too expensive to run every minute, but waiting out `INTERVAL_MINUTES` means something you
 just finished sits in the watchlist for up to that long — which is the exact symptom the project
 exists to remove.
 

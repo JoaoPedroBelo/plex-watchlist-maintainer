@@ -1,12 +1,15 @@
 """Plex Watchlist Maintainer — keeps the Plex watchlist showing only what is left to watch.
 
-The watchlist is the output of this program. A show with nothing left to watch comes out;
-a show that gains something to watch goes back in; a show the user removed by hand never
+The watchlist is the output of this program. An item with nothing left to watch comes out;
+an item that gains something to watch goes back in; an item the user removed by hand never
 comes back until they add it again.
 
-That last rule is why there is a state file: the script has to keep looking at shows that
+That last rule is why there is a state file: the script has to keep looking at items that
 are no longer in the watchlist, and it has to be able to tell its own removals from the
 user's. See sync.py for the decision, which is pure, and docs/ for the rest.
+
+An item is a show or a movie. Only four places care which: the section resolution, the
+library lookup's `libtype`, the verdict, and the type recorded in the state. See ADR-013.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from plexapi.server import PlexServer
 
 import sync
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
@@ -50,9 +53,9 @@ RETRY_BACKOFF_SECONDS = (5, 15, 45)
 #: An iteration slower than this gets a WARNING. A fixed threshold cannot work across
 #: watchlist sizes — a 177-show watchlist needs ~150 s of API calls just to do its job,
 #: so a flat 60 s would fire on every single iteration and signal nothing. The budget is
-#: per matched show, with a floor for small watchlists.
+#: per matched item, with a floor for small watchlists.
 SLOW_ITERATION_FLOOR_SECONDS = 60
-SLOW_ITERATION_SECONDS_PER_SHOW = 2.0
+SLOW_ITERATION_SECONDS_PER_ITEM = 2.0
 
 #: Consecutive iterations where the watchlist read fails or comes back empty with the
 #: server reachable before the failure is reclassified as suspected authentication.
@@ -76,7 +79,7 @@ SLEEP_SLICE_SECONDS = 5
 #: since the last pass?" while waiting for the next full pass.
 #:
 #: Measured on a 177-show state: a full pass is 289 requests and ~41 s, because every
-#: show costs a GUID lookup. This check is a single GET to /status/sessions/history/all
+#: item costs a GUID lookup. This check is a single GET to /status/sessions/history/all
 #: with maxresults=1, measured at 76-95 ms. Polling it every minute is 60 requests an
 #: hour against the 289 the hourly pass already makes, and it is what takes the delay
 #: between finishing a show and it leaving the watchlist from INTERVAL_MINUTES down to
@@ -85,8 +88,8 @@ DEFAULT_POLL_MINUTES = 1
 
 VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
-#: Where the tracked-shows state lives. Must be on a volume: without it the script
-#: forgets which shows it removed, and those shows stop coming back.
+#: Where the tracked-items state lives. Must be on a volume: without it the script
+#: forgets which items it removed, and those items stop coming back.
 DEFAULT_STATE_PATH = "/data/state.json"
 
 log = logging.getLogger(LOGGER_NAME)
@@ -103,9 +106,9 @@ class ConfigError(Exception):
 
     `reason` carries the greppable slug for the `summary: state=failed` line, for the
     configuration errors that are only detectable once the iteration is under way (a
-    TV_LIBRARY naming a library the server does not have, a PLEX_SERVER_NAME missing from
-    the account). Configuration errors caught before the loop starts have no iteration to
-    summarise and leave it as None.
+    TV_LIBRARY or MOVIE_LIBRARY naming a library the server does not have, a
+    PLEX_SERVER_NAME missing from the account). Configuration errors caught before the
+    loop starts have no iteration to summarise and leave it as None.
     """
 
     def __init__(self, message: str, reason: str | None = None) -> None:
@@ -129,11 +132,11 @@ class TransientError(IterationFailed):
 
 
 class PartialIterationError(IterationFailed):
-    """At least one show failed to be evaluated. The whole plan is abandoned: a read
-    failure must never be allowed to remove a show from the watchlist."""
+    """At least one item failed to be evaluated. The whole plan is abandoned: a read
+    failure must never be allowed to remove an item from the watchlist."""
 
     def __init__(self, failures: int) -> None:
-        super().__init__(f"{failures} show(s) could not be evaluated", reason="partial-iteration")
+        super().__init__(f"{failures} item(s) could not be evaluated", reason="partial-iteration")
         self.failures = failures
 
 
@@ -148,6 +151,7 @@ class Config:
     server_name: str
     baseurl: str | None
     tv_libraries: tuple[str, ...]
+    movie_libraries: tuple[str, ...]
     interval_seconds: int
     poll_seconds: int
     include_specials: bool
@@ -182,6 +186,12 @@ def _env_int(env: dict[str, str], name: str, default: int, minimum: int) -> int:
     return value
 
 
+def _env_names(env: dict[str, str], name: str) -> tuple[str, ...]:
+    """A comma-separated list of library titles. Empty means "every library of that
+    type", which is the documented default for both TV_LIBRARY and MOVIE_LIBRARY."""
+    return tuple(part.strip() for part in env.get(name, "").split(",") if part.strip())
+
+
 def load_config(env: dict[str, str]) -> Config:
     """Build the configuration from the environment.
 
@@ -200,7 +210,8 @@ def load_config(env: dict[str, str]) -> Config:
         raise ConfigError("PLEX_SERVER_NAME is missing (required even with PLEX_BASEURL)")
     baseurl = env.get("PLEX_BASEURL", "").strip().rstrip("/") or None
 
-    libraries = tuple(name.strip() for name in env.get("TV_LIBRARY", "").split(",") if name.strip())
+    libraries = _env_names(env, "TV_LIBRARY")
+    movie_libraries = _env_names(env, "MOVIE_LIBRARY")
 
     log_level = env.get("LOG_LEVEL", "").strip().upper() or "INFO"
     if log_level not in VALID_LOG_LEVELS:
@@ -211,11 +222,12 @@ def load_config(env: dict[str, str]) -> Config:
         server_name=server_name,
         baseurl=baseurl,
         tv_libraries=libraries,
+        movie_libraries=movie_libraries,
         interval_seconds=_env_int(env, "INTERVAL_MINUTES", 360, minimum=1) * 60,
         poll_seconds=_env_int(env, "POLL_MINUTES", DEFAULT_POLL_MINUTES, minimum=1) * 60,
         include_specials=_env_bool(env, "INCLUDE_SPECIALS", False),
-        # The state is what lets a show come back, and what tells a hand-removal apart
-        # from the script's own. Losing it is not fatal but it does forget which shows
+        # The state is what lets an item come back, and what tells a hand-removal apart
+        # from the script's own. Losing it is not fatal but it does forget which items
         # were taken out — so it belongs on a mounted volume, not in the container.
         state_path=env.get("STATE_PATH", "").strip() or DEFAULT_STATE_PATH,
         max_removals_per_run=_env_int(env, "MAX_REMOVALS_PER_RUN", 25, minimum=0),
@@ -310,15 +322,16 @@ def setup_logging(level: str, token: str, stream: object | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def slow_iteration_budget(matched_shows: int) -> float:
+def slow_iteration_budget(matched_items: int) -> float:
     """How long an iteration may take before it is worth a WARNING.
 
-    Scales with the number of matched shows: each one costs a handful of API calls
-    (onDeck, watched, unwatched), so the only meaningful question is whether the server
-    is answering slower than expected *per show*. A flat threshold would either fire on
-    every iteration of a large watchlist or never fire on a small one.
+    Scales with the number of matched items: each one costs at least a GUID lookup, so the
+    only meaningful question is whether the server is answering slower than expected *per
+    item*. A flat threshold would either fire on every iteration of a large watchlist or
+    never fire on a small one — and adding movies roughly doubled the item count, which is
+    exactly the kind of change a flat threshold would have turned into permanent noise.
     """
-    return max(SLOW_ITERATION_FLOOR_SECONDS, SLOW_ITERATION_SECONDS_PER_SHOW * matched_shows)
+    return max(SLOW_ITERATION_FLOOR_SECONDS, SLOW_ITERATION_SECONDS_PER_ITEM * matched_items)
 
 
 # ---------------------------------------------------------------------------
@@ -403,39 +416,66 @@ def connect(cfg: Config) -> tuple[MyPlexAccount, PlexServer]:
     return account, server
 
 
-def resolve_sections(server: PlexServer, names: Sequence[str]) -> list:
-    """The show sections to search in: the configured ones, or every show section."""
-    all_sections = with_retries(lambda: server.library.sections(), "reading the libraries")
-    show_sections = [section for section in all_sections if section.type == "show"]
+def _sections_of_type(
+    all_sections: Sequence, names: Sequence[str], item_type: str, env_var: str
+) -> list:
+    """The sections of one type to search in: the configured ones, or all of them.
 
+    An empty result is not an error here. A server with no movie library is a perfectly
+    good server; it is having neither kind that leaves nothing to do.
+    """
+    available = [section for section in all_sections if section.type == item_type]
     if not names:
-        if not show_sections:
-            raise ConfigError("the server has no TV show library")
-        return show_sections
+        return available
 
     # Names are compared trimmed and case-insensitively, as documented: the user types
     # these by hand and "tv shows" must not be a configuration error.
-    by_name = {section.title.strip().casefold(): section for section in show_sections}
+    by_name = {section.title.strip().casefold(): section for section in available}
     missing = [name for name in names if name.strip().casefold() not in by_name]
     if missing:
-        available = ", ".join(sorted(s.title for s in show_sections)) or "(none)"
+        listed = ", ".join(sorted(s.title for s in available)) or "(none)"
         raise ConfigError(
-            f"TV_LIBRARY names libraries that do not exist: {', '.join(missing)}. "
-            f"Available show libraries: {available}"
+            f"{env_var} names libraries that do not exist: {', '.join(missing)}. "
+            f"Available {item_type} libraries: {listed}"
         )
     return [by_name[name.strip().casefold()] for name in names]
 
 
-def read_watchlist(account: MyPlexAccount) -> list:
-    """Every show on the watchlist.
+def resolve_sections(
+    server: PlexServer, tv_names: Sequence[str], movie_names: Sequence[str]
+) -> dict[str, list]:
+    """The library sections to search in, keyed by item type.
 
-    maxresults is deliberately not passed: plexapi paginates internally until the
+    Kept apart rather than merged into one set of ids: the `librarySectionID` filter has
+    to be applied against the sections of the item's own type, or a movie could be
+    satisfied by whatever a TV section happens to return for its GUID.
+    """
+    all_sections = with_retries(lambda: server.library.sections(), "reading the libraries")
+    resolved = {
+        sync.TYPE_SHOW: _sections_of_type(all_sections, tv_names, sync.TYPE_SHOW, "TV_LIBRARY"),
+        sync.TYPE_MOVIE: _sections_of_type(
+            all_sections, movie_names, sync.TYPE_MOVIE, "MOVIE_LIBRARY"
+        ),
+    }
+    if not any(resolved.values()):
+        raise ConfigError("the server has no TV show or movie library")
+    return resolved
+
+
+def read_watchlist(account: MyPlexAccount) -> list:
+    """Every item on the watchlist, movies and shows alike.
+
+    libtype is deliberately not passed: watchlist() only sends a `type` parameter when it
+    is truthy (myplex.py:961-962), so omitting it returns both kinds in one request. Asking
+    for libtype="show" is what made every film on the watchlist invisible to this program.
+
+    maxresults is deliberately not passed either: plexapi paginates internally until the
     results are exhausted, and passing maxresults is the only way to truncate by
     accident.
     """
     try:
-        shows = with_retries(
-            lambda: account.watchlist(libtype="show"),
+        items = with_retries(
+            lambda: account.watchlist(),
             "reading the watchlist",
             reason="watchlist-unreachable",
         )
@@ -445,8 +485,8 @@ def read_watchlist(account: MyPlexAccount) -> list:
         # so this call is the unambiguous signal.
         revalidate_account(account)
         raise
-    log.debug("watchlist: %d shows read (plexapi paginates internally)", len(shows))
-    return shows
+    log.debug("watchlist: %d items read (plexapi paginates internally)", len(items))
+    return items
 
 
 def revalidate_account(account: MyPlexAccount) -> None:
@@ -489,106 +529,136 @@ def newest_view(server: PlexServer, since: datetime) -> datetime | None:
     return getattr(entries[0], "viewedAt", None)
 
 
-def match_show(server: PlexServer, item, section_ids: set[int]) -> tuple[object | None, str]:
-    """Map a watchlist item to the show in the library, exactly — never inferred.
+def _episode_count(candidate) -> int:
+    """How much there is to watch. A movie has no leafCount, and it is exactly one thing."""
+    return getattr(candidate, "leafCount", None) or 1
+
+
+def _watched_count(candidate) -> int:
+    """How much of it has been watched: watched episodes for a show, plays for a movie."""
+    leaves = getattr(candidate, "viewedLeafCount", None)
+    if leaves is not None:
+        return leaves
+    return getattr(candidate, "viewCount", None) or 0
+
+
+def match_item(
+    server: PlexServer, item, section_ids: dict[str, set[int]]
+) -> tuple[object | None, str]:
+    """Map a watchlist item to the movie or show in the library, exactly — never inferred.
 
     Watchlist items live in Plex's Discover service and carry a global identity
-    (plex://show/...) unrelated to the server-local ratingKey, so the lookup is by
-    GUID. library.search covers every section, so results are filtered down to the
-    configured ones afterwards.
+    (plex://show/..., plex://movie/...) unrelated to the server-local ratingKey, so the
+    lookup is by GUID, scoped to the item's own type — which is what plexapi's own
+    documentation recommends for this case (myplex.py:949). library.search covers every
+    section, so results are filtered down to the configured ones of that type afterwards.
 
     There is deliberately no fallback: matching by external ids (tmdb/tvdb/imdb) is out
-    of scope in v1, and matching by title is never acceptable — judging the wrong show is
-    how a watchlist entry gets removed for episodes someone else watched. A show that does
-    not match is normal and expected (it is simply not on the server yet).
+    of scope, and matching by title is never acceptable — judging the wrong item is
+    how a watchlist entry gets removed for something someone else watched. An item that
+    does not match is normal and expected (it is simply not on the server yet).
 
-    Returns (show or None, method used).
+    Returns (item or None, method used).
     """
+    item_type = getattr(item, "type", None) or sync.TYPE_SHOW
+    allowed = section_ids.get(item_type) or set()
+    if not allowed:
+        # No library of this type is configured, so nothing there could match. Asking the
+        # server anyway would be one wasted request per item per pass.
+        log.debug("%s: no %s library configured, no verdict", item.title, item_type)
+        return None, "none"
+
     try:
         results = with_retries(
-            lambda: server.library.search(guid=item.guid, libtype="show"),
+            lambda: server.library.search(guid=item.guid, libtype=item_type),
             f"guid lookup {item.guid}",
         )
     except NotFound:
         results = []
 
-    candidates = [
-        show for show in results if getattr(show, "librarySectionID", None) in section_ids
-    ]
+    candidates = [found for found in results if getattr(found, "librarySectionID", None) in allowed]
 
     if not candidates:
         return None, "none"
 
     if len(candidates) > 1:
         described = ", ".join(
-            f"ratingKey={show.ratingKey} section={getattr(show, 'librarySectionID', '?')}"
-            for show in candidates
+            f"ratingKey={found.ratingKey} section={getattr(found, 'librarySectionID', '?')}"
+            for found in candidates
         )
-        chosen = max(candidates, key=lambda show: show.leafCount or 0)
+        chosen = max(candidates, key=_episode_count)
 
-        # A show existing in more than one section is the norm on servers that keep
+        # An item existing in more than one section is the norm on servers that keep
         # separate HD, 4K and Remux libraries, so a WARNING per duplicate would drown
         # the warnings that matter. Plex syncs watch state by GUID across libraries, so
         # the copies normally agree and the choice cannot change the outcome — that case
         # is DEBUG. It is only worth a WARNING when the copy we picked carries *less*
-        # progress than another, because then the chosen episode may be wrong.
-        def progress(show) -> int:
-            return getattr(show, "viewedLeafCount", None) or 0
-
-        best_progress = max(candidates, key=progress)
-        picked_less_progress = progress(chosen) < progress(best_progress)
+        # progress than another, because then the verdict may be wrong.
+        best_progress = max(candidates, key=_watched_count)
+        picked_less_progress = _watched_count(chosen) < _watched_count(best_progress)
 
         if picked_less_progress:
             log.warning(
-                "duplicate show with diverging progress: %s (%s) — picked "
+                "duplicate %s with diverging progress: %s (%s) — picked "
                 "ratingKey=%s with %s episodes and %s watched, but ratingKey=%s has %s watched",
+                item_type,
                 item.title,
                 described,
                 chosen.ratingKey,
-                chosen.leafCount,
-                chosen.viewedLeafCount,
+                _episode_count(chosen),
+                _watched_count(chosen),
                 best_progress.ratingKey,
-                best_progress.viewedLeafCount,
+                _watched_count(best_progress),
             )
         else:
             log.debug(
-                "duplicate show in the library: %s (%s) — picked ratingKey=%s with "
+                "duplicate %s in the library: %s (%s) — picked ratingKey=%s with "
                 "%s episodes (progress agrees, the choice is harmless)",
+                item_type,
                 item.title,
                 described,
                 chosen.ratingKey,
-                chosen.leafCount,
+                _episode_count(chosen),
             )
         return chosen, "guid"
 
     return candidates[0], "guid"
 
 
-def show_has_pending(show, include_specials: bool) -> bool:
-    """Does this show still have anything to watch?
+def item_has_pending(found, include_specials: bool) -> bool:
+    """Does this item still have anything to watch?
 
-    That is the only question the watchlist rules need — new episodes and old gaps count
-    the same. leafCount/viewedLeafCount are counters the server keeps on the show itself,
-    so this costs no extra request, unlike walking the episodes.
+    That is the only question the watchlist rules need — new episodes, old gaps and
+    unseen films all count the same.
 
-    With specials excluded the counters cannot be trusted, because they include season 0:
-    a show whose only unwatched episode is a special would look pending. In that case the
+    A movie is one thing, watched or not: `isPlayed` is `viewCount > 0`
+    (mixins/played_unplayed.py:5-7), already on the search result, so it costs no extra
+    request. It is also why marking a film unplayed brings it back through rule 2.
+    INCLUDE_SPECIALS is about season 0 and has nothing to say about a movie.
+
+    For a show, leafCount/viewedLeafCount are counters the server keeps on the show
+    itself, so this costs no extra request either, unlike walking the episodes. With
+    specials excluded those counters cannot be trusted, because they include season 0: a
+    show whose only unwatched episode is a special would look pending. In that case the
     episodes are read and season 0 filtered out.
     """
-    leaf = getattr(show, "leafCount", None) or 0
-    viewed = getattr(show, "viewedLeafCount", None) or 0
+    if getattr(found, "type", None) == sync.TYPE_MOVIE:
+        return not found.isPlayed
+
+    leaf = getattr(found, "leafCount", None) or 0
+    viewed = getattr(found, "viewedLeafCount", None) or 0
 
     if include_specials:
         return viewed < leaf
     if viewed >= leaf:
         return False
 
-    unwatched = with_retries(lambda: show.unwatched(), f"unwatched episodes of {show.title}")
+    unwatched = with_retries(lambda: found.unwatched(), f"unwatched episodes of {found.title}")
     return any(getattr(ep, "seasonNumber", None) != SEASON_SPECIALS for ep in unwatched)
 
 
 def add_to_watchlist(account: MyPlexAccount, items: Sequence) -> None:
-    """Put shows back. Adding one that is already there raises BadRequest, which is a
+    """Put items back. Adding one that is already there raises BadRequest, which is a
     no-op in disguise — the desired state already holds."""
     for item in items:
         try:
@@ -598,7 +668,7 @@ def add_to_watchlist(account: MyPlexAccount, items: Sequence) -> None:
 
 
 def remove_from_watchlist(account: MyPlexAccount, items: Sequence) -> None:
-    """Take shows out. Removing one that is already gone raises BadRequest, and that too
+    """Take items out. Removing one that is already gone raises BadRequest, and that too
     means the desired state already holds."""
     for item in items:
         try:
@@ -722,10 +792,13 @@ class LoopState:
     last_view: datetime | None = None
 
 
-def _judge_shows(
-    cfg: Config, server: PlexServer, section_ids: set[int], wanted: dict[str, str]
+def _judge_items(
+    cfg: Config,
+    server: PlexServer,
+    section_ids: dict[str, set[int]],
+    wanted: dict[str, sync.ItemRef],
 ) -> tuple[dict[str, bool | None], dict[str, object], int]:
-    """For every guid we care about, does its show still have something to watch?
+    """For every guid we care about, does it still have something to watch?
 
     Returns (verdict per guid, the plexapi object per guid, how many failed to be read).
     A guid that cannot be judged maps to None, and None never causes a write.
@@ -734,36 +807,37 @@ def _judge_shows(
     objects: dict[str, object] = {}
     failures = 0
 
-    for guid, title in wanted.items():
+    for guid, ref in wanted.items():
         try:
-            show, method = match_show(server, _GuidOnly(guid, title), section_ids)
+            found, method = match_item(server, _GuidOnly(guid, ref), section_ids)
         except IterationFailed:
             failures += 1
             verdicts[guid] = None
-            log.debug("%s: read failed, no verdict", title)
+            log.debug("%s: read failed, no verdict", ref.title)
             continue
 
-        if show is None:
+        if found is None:
             verdicts[guid] = None
-            log.debug("%s: not in the library, no verdict", title)
+            log.debug("%s: not in the library, no verdict", ref.title)
             continue
 
-        objects[guid] = show
+        objects[guid] = found
         try:
-            verdicts[guid] = show_has_pending(show, cfg.include_specials)
+            verdicts[guid] = item_has_pending(found, cfg.include_specials)
         except IterationFailed:
             failures += 1
             verdicts[guid] = None
             continue
 
         log.debug(
-            "%s | guid=%s | matched=%s | ratingKey=%s | episodes=%s | watched=%s | %s",
-            title,
+            "%s | guid=%s | type=%s | matched=%s | ratingKey=%s | episodes=%s | watched=%s | %s",
+            ref.title,
             guid,
+            ref.item_type,
             method,
-            show.ratingKey,
-            getattr(show, "leafCount", "?"),
-            getattr(show, "viewedLeafCount", "?"),
+            found.ratingKey,
+            getattr(found, "leafCount", "?"),
+            _watched_count(found),
             "something to watch" if verdicts[guid] else "all watched",
         )
 
@@ -771,20 +845,45 @@ def _judge_shows(
 
 
 class _GuidOnly:
-    """The shape match_show needs, for a guid remembered in the state whose Discover
-    object we no longer hold."""
+    """The shape match_item needs, for a guid remembered in the state whose Discover
+    object we no longer hold. The type comes from the state, because scoping the lookup
+    to the wrong libtype produces no match and therefore no verdict — silently."""
 
-    def __init__(self, guid: str, title: str) -> None:
+    def __init__(self, guid: str, ref: sync.ItemRef) -> None:
         self.guid = guid
-        self.title = title
-        self.type = "show"
+        self.title = ref.title
+        self.type = ref.item_type
+
+
+def _describe_sections(sections: dict[str, list]) -> str:
+    """The resolved libraries, per type, for the startup line. A type with no library is
+    named as such rather than omitted: "movie: (none)" is the answer to "why did none of
+    my films leave the watchlist?"."""
+    return " | ".join(
+        f"{item_type}: {', '.join(s.title for s in of_type) or '(none)'}"
+        for item_type, of_type in sections.items()
+    )
+
+
+def _watchlist_ref(item) -> sync.ItemRef:
+    """A Discover item as the plain data the rest of the program uses.
+
+    The type is normalised at this boundary. `Video._loadData` reads it straight from the
+    payload (video.py:61), so an unexpected value is possible in principle; anything but a
+    movie is treated as a show, which is the pre-ADR-013 behaviour and cannot match in a
+    movie library by accident.
+    """
+    item_type = (
+        sync.TYPE_MOVIE if getattr(item, "type", None) == sync.TYPE_MOVIE else sync.TYPE_SHOW
+    )
+    return sync.ItemRef(item.title, item_type)
 
 
 def run_once(cfg: Config, state: LoopState) -> Summary:
-    """One pass: read the watchlist, judge every tracked show, converge the watchlist.
+    """One pass: read the watchlist, judge every tracked item, converge the watchlist.
 
-    The watchlist is the output. Shows with nothing left to watch come out; shows that
-    gained something go back in; shows the user removed by hand are forgotten.
+    The watchlist is the output. Items with nothing left to watch come out; items that
+    gained something go back in; items the user removed by hand are left out.
     """
     started = time.monotonic()
     summary = Summary()
@@ -792,28 +891,30 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     tracked = sync.load_state(cfg.state_path)
 
     account, server = connect(cfg)
-    sections = resolve_sections(server, cfg.tv_libraries)
-    section_ids = {section.key for section in sections}
+    sections = resolve_sections(server, cfg.tv_libraries, cfg.movie_libraries)
+    section_ids = {
+        item_type: {section.key for section in of_type} for item_type, of_type in sections.items()
+    }
     if state.first_iteration:
         log.info(
-            "server: %s | libraries: %s | state: %s (%d shows tracked)",
+            "server: %s | libraries: %s | state: %s (%d items tracked)",
             server.friendlyName,
-            ", ".join(section.title for section in sections),
+            _describe_sections(sections),
             cfg.state_path,
             len(tracked),
         )
 
     items = read_watchlist(account)
-    watchlist = {item.guid: item.title for item in items}
+    watchlist = {item.guid: _watchlist_ref(item) for item in items}
     by_guid: dict[str, object] = {item.guid: item for item in items}
     summary.watchlist = len(watchlist)
 
-    # Which shows need a verdict is a decision, so sync owns it. Asking for too few is
-    # silent: a show that is never judged is indistinguishable from one that could not be
+    # Which items need a verdict is a decision, so sync owns it. Asking for too few is
+    # silent: an item that is never judged is indistinguishable from one that could not be
     # judged, and the rules that turn on "is it finished?" simply never fire for it.
-    wanted = sync.shows_needing_a_verdict(watchlist, tracked)
+    wanted = sync.items_needing_a_verdict(watchlist, tracked)
 
-    verdicts, objects, failures = _judge_shows(cfg, server, section_ids, wanted)
+    verdicts, objects, failures = _judge_items(cfg, server, section_ids, wanted)
     summary.matched = sum(1 for v in verdicts.values() if v is not None)
     summary.pending = sum(1 for v in verdicts.values() if v)
 
@@ -838,16 +939,17 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
         )
         if summary.watchlist and not summary.matched:
             log.warning(
-                "zero shows matched out of %d. Likely cause: the library does not use the "
-                "Plex TV Series agent. Nothing will be written.",
+                "zero items matched out of %d. Likely cause: the libraries do not use the "
+                "Plex TV Series and Plex Movie agents. Nothing will be written.",
                 summary.watchlist,
             )
 
     prefix = "[dry-run] " if cfg.dry_run else ""
     for guid in plan.to_remove:
-        log.info("%s- %s (all watched)", prefix, watchlist.get(guid, guid))
+        ref = watchlist.get(guid)
+        log.info("%s- %s (all watched)", prefix, ref.title if ref else guid)
     for guid in plan.to_readd:
-        log.info("%s+ %s (has episodes again)", prefix, tracked[guid].title)
+        log.info("%s+ %s (something to watch again)", prefix, tracked[guid].title)
     for guid in plan.abandoned:
         log.info(
             "%s~ %s removed by hand — will not come back, recorded in the state file",
@@ -876,7 +978,7 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
         if plan.to_readd:
             add_to_watchlist(account, [objects[g] for g in plan.to_readd if g in objects])
         tracked = sync.apply_plan(
-            tracked, plan, watchlist, {g: s.title for g, s in tracked.items()}, _today()
+            tracked, plan, watchlist, {g: s.ref for g, s in tracked.items()}, _today()
         )
         sync.save_state(cfg.state_path, tracked)
 
@@ -891,7 +993,7 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
     budget = slow_iteration_budget(summary.matched)
     if summary.duration > budget:
         log.warning(
-            "slow iteration: %.1fs for %d shows (budget %.0fs)",
+            "slow iteration: %.1fs for %d items (budget %.0fs)",
             summary.duration,
             summary.matched,
             budget,
@@ -1043,8 +1145,8 @@ def main() -> int:
     # see that DRY_RUN=nope was rejected instead of silently interpreted.
     log.info(
         "startup: version %s | plexapi %s | server %r | baseurl %s | state %s | "
-        "max_removals %d | libraries %s | interval %d min | poll %d min | "
-        "include_specials %s | dry_run %s | log_level %s | webhook %s | "
+        "max_removals %d | tv_libraries %s | movie_libraries %s | interval %d min | "
+        "poll %d min | include_specials %s | dry_run %s | log_level %s | webhook %s | "
         "token present (%d characters)",
         VERSION,
         plexapi.VERSION,
@@ -1053,6 +1155,7 @@ def main() -> int:
         cfg.state_path,
         cfg.max_removals_per_run,
         ", ".join(cfg.tv_libraries) or "autodetect",
+        ", ".join(cfg.movie_libraries) or "autodetect",
         cfg.interval_seconds // 60,
         cfg.poll_seconds // 60,
         cfg.include_specials,

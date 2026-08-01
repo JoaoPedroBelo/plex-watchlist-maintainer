@@ -13,7 +13,7 @@ import pytest
 from conftest import FakeSection, FakeServer
 from plexapi.exceptions import NotFound
 
-from main import ConfigError, match_show, resolve_sections
+from main import ConfigError, match_item, resolve_sections
 
 
 class FakeShow:
@@ -50,7 +50,7 @@ class TestMatchShow:
         show = FakeShow(101, GUID, section=1)
         server = FakeServer(results=[show])
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (show, "guid")
+        assert match_item(server, FakeWatchlistItem(GUID), {"show": {1}}) == (show, "guid")
 
     def test_discards_a_hit_in_a_section_that_is_not_configured(self):
         """library.search covers /library/all, which is global to the server. Without the
@@ -58,12 +58,12 @@ class TestMatchShow:
         wrong one."""
         server = FakeServer(results=[FakeShow(101, GUID, section=9)])
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
+        assert match_item(server, FakeWatchlistItem(GUID), {"show": {1}}) == (None, "none")
 
     def test_a_show_not_on_the_server_is_not_an_error(self):
         server = FakeServer(results=[])
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
+        assert match_item(server, FakeWatchlistItem(GUID), {"show": {1}}) == (None, "none")
 
     def test_not_found_from_the_search_is_treated_as_no_results(self):
         server = FakeServer()
@@ -73,7 +73,7 @@ class TestMatchShow:
 
         server.library.search = raising
 
-        assert match_show(server, FakeWatchlistItem(GUID), {1}) == (None, "none")
+        assert match_item(server, FakeWatchlistItem(GUID), {"show": {1}}) == (None, "none")
 
     def test_duplicates_pick_the_one_with_most_episodes(self, caplog):
         """The choice is unchanged; only the log level moved. Both ratingKeys still have
@@ -85,7 +85,7 @@ class TestMatchShow:
         server = FakeServer(results=[small, big])
 
         with caplog.at_level(logging.DEBUG, logger="watchlist"):
-            show, _ = match_show(server, FakeWatchlistItem(GUID), {1, 2})
+            show, _ = match_item(server, FakeWatchlistItem(GUID), {"show": {1, 2}})
 
         assert show is big
         assert "101" in caplog.text
@@ -99,18 +99,21 @@ class TestMatchShow:
         item = FakeWatchlistItem(GUID, guids=["tmdb://1399", "tvdb://121361"])
         server = FakeServer(results=[])
 
-        assert match_show(server, item, {1}) == (None, "none")
+        assert match_item(server, item, {"show": {1}}) == (None, "none")
         assert len(server.library.searches) == 1
 
     def test_the_lookup_is_scoped_to_shows(self):
         server = FakeServer(results=[])
 
-        match_show(server, FakeWatchlistItem(GUID), {1})
+        match_item(server, FakeWatchlistItem(GUID), {"show": {1}})
 
         assert server.library.searches[0]["libtype"] == "show"
 
 
 class TestResolveSections:
+    """The show half. The movie half, and the rule that only having neither type is an
+    error, live in tests/test_movies.py."""
+
     def test_autodetects_every_show_section(self):
         server = FakeServer(
             sections=[
@@ -120,30 +123,32 @@ class TestResolveSections:
             ]
         )
 
-        assert [s.title for s in resolve_sections(server, ())] == ["TV Shows", "Anime"]
+        assert [s.title for s in resolve_sections(server, (), ())["show"]] == ["TV Shows", "Anime"]
 
-    def test_no_show_section_at_all_is_a_config_error(self):
-        server = FakeServer(sections=[FakeSection(2, "Filmes", "movie")])
+    def test_no_library_of_either_type_is_a_config_error(self):
+        server = FakeServer(sections=[FakeSection(9, "Music", "artist")])
 
-        with pytest.raises(ConfigError, match="no TV show library"):
-            resolve_sections(server, ())
+        with pytest.raises(ConfigError, match="no TV show or movie library"):
+            resolve_sections(server, (), ())
 
     def test_accepts_a_comma_separated_list(self):
         server = FakeServer(sections=[FakeSection(1, "TV Shows"), FakeSection(3, "Anime")])
 
-        assert [s.key for s in resolve_sections(server, ("TV Shows", "Anime"))] == [1, 3]
+        resolved = resolve_sections(server, ("TV Shows", "Anime"), ())
+
+        assert [s.key for s in resolved["show"]] == [1, 3]
 
     def test_names_are_compared_trimmed_and_case_insensitively(self):
         server = FakeServer(sections=[FakeSection(1, "TV Shows")])
 
-        assert resolve_sections(server, (" tv shows ",))[0].key == 1
+        assert resolve_sections(server, (" tv shows ",), ())["show"][0].key == 1
 
     def test_a_typo_in_one_name_is_a_config_error(self):
         """Criterion: TV_LIBRARY=TV Shows,Anmie must be visible, not silently ignored."""
         server = FakeServer(sections=[FakeSection(1, "TV Shows"), FakeSection(3, "Anime")])
 
         with pytest.raises(ConfigError) as caught:
-            resolve_sections(server, ("TV Shows", "Anmie"))
+            resolve_sections(server, ("TV Shows", "Anmie"), ())
 
         assert "Anmie" in str(caught.value)
         assert "Anime" in str(caught.value)

@@ -75,12 +75,14 @@ class TestPagination:
 
         assert account.maxresults_seen == [None]
 
-    def test_only_shows_are_requested(self):
+    def test_no_libtype_is_requested(self):
+        """Asking for libtype="show" is what made every film on the watchlist invisible.
+        See tests/test_movies.py and ADR-013."""
         account = two_pages()
 
         read_watchlist(account)
 
-        assert account.libtypes == ["show"]
+        assert account.libtypes == [None]
 
     def test_the_page_count_is_observable_in_debug(self, caplog):
         account = two_pages()
