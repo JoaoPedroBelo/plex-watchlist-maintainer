@@ -146,8 +146,12 @@ There are three statuses:
 | `removed_by_user`   | A tombstone. Never judged and never re-added, but the record and its date survive |
 
 Status values written before the project was published were Portuguese (`na_watchlist`,
-`removida_pelo_script`). They are still accepted on load and rewritten on the next save. A file
-containing `removed_by_user` cannot be read by versions before 1.2.0, which reject it as corrupt.
+`removida_pelo_script`). They are still accepted on load and rewritten on the next save. So is the
+`series` top-level key, replaced by `items` in 1.3.0, and an entry with no `type`, which is a show.
+
+Downgrading is the direction that breaks. A file containing `removed_by_user` cannot be read by
+versions before 1.2.0, and one keyed `items` cannot be read by versions before 1.3.0 — both reject it
+as corrupt.
 
 ## The loop, and why it does not just sleep
 
