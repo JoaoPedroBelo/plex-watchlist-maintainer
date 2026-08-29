@@ -58,7 +58,15 @@ class FakeMovie:
 
 
 class FakeShow:
-    def __init__(self, rating_key: int, *, section: int, leaves: int = 10, viewed: int = 0) -> None:
+    def __init__(
+        self,
+        rating_key: int,
+        *,
+        section: int,
+        leaves: int = 10,
+        viewed: int = 0,
+        unwatched: list[FakeEpisode] | None = None,
+    ) -> None:
         self.ratingKey = rating_key
         self.guid = SHOW_GUID
         self.librarySectionID = section
@@ -66,10 +74,16 @@ class FakeShow:
         self.viewedLeafCount = viewed
         self.title = f"Show {rating_key}"
         self.type = TYPE_SHOW
+        self._unwatched = unwatched
 
     def unwatched(self) -> list:
         """With INCLUDE_SPECIALS off the counters are not trusted and the episodes are
-        read instead, so a show double has to be able to answer this."""
+        read instead, so a show double has to be able to answer this. An explicit
+        ``unwatched`` list lets a test drive the episodes independently of the counters,
+        which is the only way to reproduce a server whose aggregate counters have drifted
+        out of step with the files (ADR-014)."""
+        if self._unwatched is not None:
+            return self._unwatched
         missing = self.leafCount - self.viewedLeafCount
         return [FakeEpisode(season=1) for _ in range(missing)]
 
@@ -229,6 +243,42 @@ class TestTheMovieVerdict:
     def test_a_show_is_still_judged_by_its_counters(self):
         assert item_has_pending(FakeShow(1, section=1, leaves=10, viewed=10), True) is False
         assert item_has_pending(FakeShow(1, section=1, leaves=10, viewed=9), True) is True
+
+
+class TestTheShowVerdictWithSpecialsExcluded:
+    """ADR-014. With specials excluded the counters are not trusted for the verdict: the
+    episodes are read every time. The old code took a `viewed >= leaf` shortcut, which a
+    drifted server counter could satisfy while a regular episode was genuinely unwatched,
+    dropping the show silently. These vary `unwatched()` independently of the counters,
+    which the previous double could not do — that is why the bug shipped."""
+
+    def test_a_drifted_counter_never_hides_an_unwatched_regular_episode(self):
+        """The reported bug: counters read all-watched, but the most recent episode is
+        unseen. The episodes are the ground truth and say otherwise."""
+        show = FakeShow(1, section=1, leaves=10, viewed=10, unwatched=[FakeEpisode(season=1)])
+
+        assert item_has_pending(show, False) is True
+
+    def test_only_a_special_unwatched_still_counts_as_finished(self):
+        show = FakeShow(1, section=1, leaves=11, viewed=10, unwatched=[FakeEpisode(season=0)])
+
+        assert item_has_pending(show, False) is False
+
+    def test_a_regular_episode_alongside_a_special_keeps_the_show(self):
+        show = FakeShow(
+            1,
+            section=1,
+            leaves=11,
+            viewed=9,
+            unwatched=[FakeEpisode(season=0), FakeEpisode(season=1)],
+        )
+
+        assert item_has_pending(show, False) is True
+
+    def test_a_genuinely_finished_show_has_nothing_left(self):
+        show = FakeShow(1, section=1, leaves=10, viewed=10, unwatched=[])
+
+        assert item_has_pending(show, False) is False
 
 
 class TestTheStateRemembersTheType:

@@ -1,6 +1,6 @@
 [project]
 name = "plex-watchlist-maintainer"
-version = "1.2.0"
+version = "1.3.1"
 description = "Keeps a Plex watchlist showing only the shows that still have something left to watch"
 requires-python = ">=3.12"
 

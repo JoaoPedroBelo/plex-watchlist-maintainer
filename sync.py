@@ -323,9 +323,18 @@ def apply_plan(
     watchlist: dict[str, ItemRef],
     known: dict[str, ItemRef],
     today: str,
+    confirmed: frozenset[str] | None = None,
 ) -> dict[str, ItemState]:
     """The state after the plan has been carried out. Returns a new dict; the input is
-    never mutated."""
+    never mutated.
+
+    ``confirmed`` is the set of GUIDs actually on the watchlist after the writes, re-read to
+    check what landed. When it is given, reality decides the recorded status instead of the
+    plan's intent: a write that silently did not land (``addToWatchlist`` swallows
+    ``BadRequest``) no longer becomes a false ``in_watchlist`` that a later pass mistakes for
+    a hand-removal and tombstones. When it is None — a dry run, or the confirming read failed
+    — the intended outcome is recorded, the pre-ADR-016 behaviour. See ADR-016.
+    """
     updated = dict(state)
 
     def ref_of(guid: str) -> ItemRef:
@@ -349,12 +358,8 @@ def apply_plan(
         ref = ref_of(guid)
         return ItemState(ref.title, status, today, ref.item_type)
 
-    # A tombstone, not a deletion. Same outcome for the user — it does not come back on
-    # its own — but the call is auditable and can be undone.
-    for guid in plan.abandoned:
-        updated[guid] = record(guid, STATUS_USER_REMOVED)
-
-    for guid in plan.kept:
+    def mark_in_watchlist(guid: str) -> None:
+        """Record in_watchlist without resetting ``since`` when it already held."""
         current = updated.get(guid)
         if current is None or current.status != STATUS_IN_WATCHLIST:
             updated[guid] = record(guid, STATUS_IN_WATCHLIST)
@@ -362,16 +367,47 @@ def apply_plan(
             ref = ref_of(guid)
             updated[guid] = replace(current, title=ref.title, item_type=ref.item_type)
 
-    for guid in plan.to_readd:
-        updated[guid] = record(guid, STATUS_IN_WATCHLIST)
+    def is_present(guid: str, intended_present: bool) -> bool:
+        """What actually happened, when we know it; otherwise what the plan intended."""
+        return intended_present if confirmed is None else guid in confirmed
 
+    # A tombstone, not a deletion — but never for an item that is actually on the watchlist:
+    # a re-read that shows it present means it was not a hand-removal after all.
+    for guid in plan.abandoned:
+        if is_present(guid, False):
+            mark_in_watchlist(guid)
+        else:
+            updated[guid] = record(guid, STATUS_USER_REMOVED)
+
+    # Kept and re-added should be present. If the write did not land, record it as
+    # script-removed so it is retried next pass, not as a false in_watchlist.
+    for guid in plan.kept:
+        if is_present(guid, True):
+            mark_in_watchlist(guid)
+        else:
+            updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
+
+    for guid in plan.to_readd:
+        if is_present(guid, True):
+            mark_in_watchlist(guid)
+        else:
+            updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
+
+    # Removed items should be absent. If the removal did not land they are still present, so
+    # record them in_watchlist and retry the removal next pass.
     for guid in plan.to_remove:
-        updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
+        if is_present(guid, False):
+            mark_in_watchlist(guid)
+        else:
+            updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
 
     # Same record as a removal this script performed, because the outcome is the same and
     # the item has to stay eligible to come back.
     for guid in plan.already_removed:
-        updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
+        if is_present(guid, False):
+            mark_in_watchlist(guid)
+        else:
+            updated[guid] = record(guid, STATUS_SCRIPT_REMOVED)
 
     return updated
 

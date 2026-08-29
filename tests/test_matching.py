@@ -75,19 +75,30 @@ class TestMatchShow:
 
         assert match_item(server, FakeWatchlistItem(GUID), {"show": {1}}) == (None, "none")
 
-    def test_duplicates_pick_the_one_with_most_episodes(self, caplog):
-        """The choice is unchanged; only the log level moved. Both ratingKeys still have
-        to appear, so a "why did it pick that copy?" question is answerable from the log
-        — it is just at DEBUG when the copies agree on progress. See
-        tests/test_observability.py for the level rules."""
-        small = FakeShow(101, GUID, section=1, leaves=4)
-        big = FakeShow(202, GUID, section=2, leaves=40)
-        server = FakeServer(results=[small, big])
+    def test_duplicates_follow_the_most_watched_copy(self):
+        """The copy the user actually watched wins, not the one with the most episodes.
+        Judging an arbitrary library is how a duplicated show got a wrong verdict and
+        oscillated in and out of the watchlist. See ADR-015."""
+        stale = FakeShow(101, GUID, section=1, leaves=40, viewed=2)
+        watched = FakeShow(202, GUID, section=2, leaves=18, viewed=18)
+        server = FakeServer(results=[stale, watched])
+
+        show, _ = match_item(server, FakeWatchlistItem(GUID), {"show": {1, 2}})
+
+        assert show is watched
+
+    def test_duplicates_pick_deterministically_when_progress_agrees(self, caplog):
+        """Equal watch progress means the copies agree, so the choice is harmless — but it
+        must be stable across passes, so the lowest ratingKey wins regardless of the search
+        order, and it stays DEBUG. Both ratingKeys still appear in the log."""
+        a = FakeShow(101, GUID, section=1, leaves=10, viewed=8)
+        b = FakeShow(202, GUID, section=2, leaves=10, viewed=8)
+        server = FakeServer(results=[b, a])  # reversed on purpose
 
         with caplog.at_level(logging.DEBUG, logger="watchlist"):
             show, _ = match_item(server, FakeWatchlistItem(GUID), {"show": {1, 2}})
 
-        assert show is big
+        assert show is a
         assert "101" in caplog.text
         assert "202" in caplog.text
         assert "section=" in caplog.text

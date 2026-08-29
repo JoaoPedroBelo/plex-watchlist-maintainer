@@ -224,6 +224,89 @@ class TestAFinishedShowThatLeftTheWatchlistIsNotAHandRemoval:
         assert plan.already_removed == ()
 
 
+class TestConfirmedWritesDecideTheStatus:
+    """ADR-016. apply_plan records the state from what actually landed on the watchlist,
+    not from the plan's intent, when a confirmed membership set is passed. This is what
+    lost Silo: a re-add that silently did not land (addToWatchlist swallows BadRequest) was
+    recorded in_watchlist, then tombstoned as a hand-removal on a later pass.
+    """
+
+    def test_a_readd_that_did_not_land_stays_script_removed(self):
+        """The Silo bug, at its root. The plan re-adds A, but the confirming read shows A is
+        NOT on the watchlist. It must stay removed_by_script (retried next pass), never a
+        false in_watchlist."""
+        plan = plan_sync({}, {A: True}, {A: removed("Silo")})
+        assert plan.to_readd == (A,)
+
+        state = apply_plan({A: removed("Silo")}, plan, {}, {}, TODAY, confirmed=frozenset())
+
+        assert state[A].status == STATUS_SCRIPT_REMOVED
+
+    def test_a_readd_that_landed_becomes_in_watchlist(self):
+        plan = plan_sync({}, {A: True}, {A: removed("Silo")})
+
+        state = apply_plan({A: removed("Silo")}, plan, {}, {}, TODAY, confirmed=frozenset({A}))
+
+        assert state[A].status == STATUS_IN_WATCHLIST
+
+    def test_a_failed_readd_is_not_tombstoned_the_next_pass(self):
+        """End to end: the exact chain that lost Silo. A re-add fails, stays script-removed,
+        and the next pass retries it instead of tombstoning it as a hand-removal."""
+        plan = plan_sync({}, {A: True}, {A: removed("Silo")})
+        state = apply_plan({A: removed("Silo")}, plan, {}, {}, TODAY, confirmed=frozenset())
+
+        later = plan_sync({}, {A: True}, state)
+
+        assert later.to_readd == (A,)
+        assert later.abandoned == ()
+
+    def test_an_abandoned_item_that_is_actually_present_is_not_tombstoned(self):
+        """A re-read that shows the item present means it was not a hand-removal, whatever
+        the start-of-pass watchlist said."""
+        plan = plan_sync({}, {A: True}, {A: tracked("Silo")})
+        assert plan.abandoned == (A,)
+
+        state = apply_plan({A: tracked("Silo")}, plan, {}, {}, TODAY, confirmed=frozenset({A}))
+
+        assert state[A].status == STATUS_IN_WATCHLIST
+
+    def test_an_abandoned_item_confirmed_absent_is_still_tombstoned(self):
+        plan = plan_sync({}, {A: True}, {A: tracked("Silo")})
+
+        state = apply_plan({A: tracked("Silo")}, plan, {}, {}, TODAY, confirmed=frozenset())
+
+        assert state[A].status == STATUS_USER_REMOVED
+
+    def test_a_removal_that_did_not_land_stays_in_watchlist(self):
+        """The removal was planned but the confirming read shows the item still present, so
+        it is recorded in_watchlist and the removal is retried next pass."""
+        plan = plan_sync({A: ref("Andor")}, {A: False}, {A: tracked("Andor")})
+        assert plan.to_remove == (A,)
+
+        state = apply_plan(
+            {A: tracked("Andor")}, plan, {A: ref("Andor")}, {}, TODAY, confirmed=frozenset({A})
+        )
+
+        assert state[A].status == STATUS_IN_WATCHLIST
+
+    def test_a_removal_that_landed_becomes_script_removed(self):
+        plan = plan_sync({A: ref("Andor")}, {A: False}, {A: tracked("Andor")})
+
+        state = apply_plan(
+            {A: tracked("Andor")}, plan, {A: ref("Andor")}, {}, TODAY, confirmed=frozenset()
+        )
+
+        assert state[A].status == STATUS_SCRIPT_REMOVED
+
+    def test_without_confirmation_the_intended_outcome_is_recorded(self):
+        """A dry run or a failed confirming read falls back to the pre-ADR-016 behaviour."""
+        plan = plan_sync({}, {A: True}, {A: removed("Silo")})
+
+        state = apply_plan({A: removed("Silo")}, plan, {}, {}, TODAY, confirmed=None)
+
+        assert state[A].status == STATUS_IN_WATCHLIST
+
+
 class TestUnjudgedShowsAreNeverWritten:
     def test_a_show_missing_from_the_server_is_not_removed(self):
         """Not on the server is not the same as finished. The admin may not have it yet."""

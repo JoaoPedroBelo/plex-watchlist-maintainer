@@ -35,7 +35,7 @@ from plexapi.server import PlexServer
 
 import sync
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
@@ -586,39 +586,36 @@ def match_item(
             f"ratingKey={found.ratingKey} section={getattr(found, 'librarySectionID', '?')}"
             for found in candidates
         )
-        chosen = max(candidates, key=_episode_count)
 
-        # An item existing in more than one section is the norm on servers that keep
-        # separate HD, 4K and Remux libraries, so a WARNING per duplicate would drown
-        # the warnings that matter. Plex syncs watch state by GUID across libraries, so
-        # the copies normally agree and the choice cannot change the outcome — that case
-        # is DEBUG. It is only worth a WARNING when the copy we picked carries *less*
-        # progress than another, because then the verdict may be wrong.
-        best_progress = max(candidates, key=_watched_count)
-        picked_less_progress = _watched_count(chosen) < _watched_count(best_progress)
+        # Follow the copy with the most watch progress, deterministically. The user's
+        # progress lives on one copy; picking by episode count instead judged an arbitrary
+        # library, and on a tie `max` was not stable across passes, so a duplicated item's
+        # verdict oscillated and it churned in and out of the watchlist. The -ratingKey
+        # tie-break keeps the choice stable when the copies agree. See ADR-015.
+        chosen = max(candidates, key=lambda found: (_watched_count(found), -found.ratingKey))
 
-        if picked_less_progress:
+        # Diverging progress means the libraries disagree on what has been watched — a real
+        # inconsistency worth a WARNING that names the copy we followed. When they agree the
+        # choice is harmless, so it is DEBUG. Both list every ratingKey and section.
+        diverges = len({_watched_count(found) for found in candidates}) > 1
+        if diverges:
             log.warning(
-                "duplicate %s with diverging progress: %s (%s) — picked "
-                "ratingKey=%s with %s episodes and %s watched, but ratingKey=%s has %s watched",
+                "duplicate %s with diverging progress: %s (%s) — followed the most-watched "
+                "copy ratingKey=%s (%s watched); the other copies lag and are ignored",
                 item_type,
                 item.title,
                 described,
                 chosen.ratingKey,
-                _episode_count(chosen),
                 _watched_count(chosen),
-                best_progress.ratingKey,
-                _watched_count(best_progress),
             )
         else:
             log.debug(
-                "duplicate %s in the library: %s (%s) — picked ratingKey=%s with "
-                "%s episodes (progress agrees, the choice is harmless)",
+                "duplicate %s in the library: %s (%s) — picked ratingKey=%s "
+                "(progress agrees, the choice is harmless)",
                 item_type,
                 item.title,
                 described,
                 chosen.ratingKey,
-                _episode_count(chosen),
             )
         return chosen, "guid"
 
@@ -636,22 +633,24 @@ def item_has_pending(found, include_specials: bool) -> bool:
     request. It is also why marking a film unplayed brings it back through rule 2.
     INCLUDE_SPECIALS is about season 0 and has nothing to say about a movie.
 
-    For a show, leafCount/viewedLeafCount are counters the server keeps on the show
-    itself, so this costs no extra request either, unlike walking the episodes. With
-    specials excluded those counters cannot be trusted, because they include season 0: a
-    show whose only unwatched episode is a special would look pending. In that case the
-    episodes are read and season 0 filtered out.
+    For a show with specials included, leafCount/viewedLeafCount are counters the server
+    keeps on the show itself, so this costs no extra request: season 0 is part of what is
+    counted and part of what is wanted, and viewed < leaf is exact.
+
+    With specials excluded those counters cannot be trusted, because they include season 0,
+    and that distrust runs both ways. viewed < leaf may be a special that must be ignored;
+    viewed >= leaf may be a drifted counter masking an unwatched regular episode. So the
+    counters do not decide the verdict here at all: the episodes are read every time and
+    season 0 filtered out. found.unwatched() reflects each episode's own viewCount, which is
+    the only source that stays in step with what the user has actually seen. See ADR-014.
     """
     if getattr(found, "type", None) == sync.TYPE_MOVIE:
         return not found.isPlayed
 
-    leaf = getattr(found, "leafCount", None) or 0
-    viewed = getattr(found, "viewedLeafCount", None) or 0
-
     if include_specials:
+        leaf = getattr(found, "leafCount", None) or 0
+        viewed = getattr(found, "viewedLeafCount", None) or 0
         return viewed < leaf
-    if viewed >= leaf:
-        return False
 
     unwatched = with_retries(lambda: found.unwatched(), f"unwatched episodes of {found.title}")
     return any(getattr(ep, "seasonNumber", None) != SEASON_SPECIALS for ep in unwatched)
@@ -973,12 +972,34 @@ def run_once(cfg: Config, state: LoopState) -> Summary:
         log.info("no changes")
 
     if not cfg.dry_run:
+        wrote = False
         if plan.to_remove:
             remove_from_watchlist(account, [by_guid[g] for g in plan.to_remove if g in by_guid])
+            wrote = True
         if plan.to_readd:
             add_to_watchlist(account, [objects[g] for g in plan.to_readd if g in objects])
+            wrote = True
+
+        # Record the state from what actually landed, not what was planned. addToWatchlist
+        # swallows BadRequest, so a re-add that failed would otherwise be written as a false
+        # in_watchlist and tombstoned as a hand-removal next pass. See ADR-016.
+        confirmed: frozenset[str] | None = None
+        if wrote:
+            try:
+                confirmed = frozenset(item.guid for item in read_watchlist(account))
+            except IterationFailed:
+                log.warning(
+                    "could not re-read the watchlist to confirm writes; recording the "
+                    "intended outcome for this pass"
+                )
+
         tracked = sync.apply_plan(
-            tracked, plan, watchlist, {g: s.ref for g, s in tracked.items()}, _today()
+            tracked,
+            plan,
+            watchlist,
+            {g: s.ref for g, s in tracked.items()},
+            _today(),
+            confirmed=confirmed,
         )
         sync.save_state(cfg.state_path, tracked)
 

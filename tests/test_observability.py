@@ -104,9 +104,9 @@ class TestDuplicateLogLevel:
         assert not [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
         assert any("progress agrees" in r.getMessage() for r in caplog_at_debug.records)
 
-    def test_divergent_progress_warns_when_we_pick_the_lesser_copy(self, caplog_at_debug):
-        """The copy with most episodes wins, but if another copy carries more watch
-        progress the chosen episode may be wrong — that is worth a WARNING."""
+    def test_divergent_progress_warns_and_follows_the_most_watched_copy(self, caplog_at_debug):
+        """Diverging progress is a WARNING, and the copy the user actually watched is the
+        one followed — not the one with more episodes. See ADR-015."""
         item = FakeWatchlistItem(title="House of the Dragon")
         server = FakeServer(
             sections=[FakeSection(3, "TV Shows"), FakeSection(7, "4K TV Shows")],
@@ -115,23 +115,25 @@ class TestDuplicateLogLevel:
 
         show, _ = match_item(server, item, {"show": {3, 7}})
 
-        assert show.ratingKey == 100  # most episodes still wins
+        assert show.ratingKey == 200  # most watch progress wins
         warnings = [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
         message = warnings[0].getMessage()
         assert "diverging progress" in message
-        assert "200" in message  # points at the copy with more progress
+        assert "200" in message  # names the copy it followed
 
-    def test_the_chosen_copy_having_the_most_progress_is_not_a_warning(self, caplog_at_debug):
+    def test_copies_that_agree_on_progress_do_not_warn(self, caplog_at_debug):
+        """When the copies agree on watch progress the choice is harmless, so it stays at
+        DEBUG even if they hold a different number of episodes."""
         item = FakeWatchlistItem()
         server = FakeServer(
             sections=[FakeSection(3, "TV Shows"), FakeSection(7, "4K TV Shows")],
-            results=[FakeShow(100, 3, 23, 22), FakeShow(200, 7, 18, 18)],
+            results=[FakeShow(100, 3, 23, 18), FakeShow(200, 7, 18, 18)],
         )
 
         show, _ = match_item(server, item, {"show": {3, 7}})
 
-        assert show.ratingKey == 100
+        assert show.ratingKey == 100  # lowest ratingKey on a progress tie
         assert not [r for r in caplog_at_debug.records if r.levelno == logging.WARNING]
 
     def test_a_single_copy_logs_no_duplicate_line_at_all(self, caplog_at_debug):
