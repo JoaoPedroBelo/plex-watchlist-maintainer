@@ -184,6 +184,12 @@ This is a project rule, not a preference.
 - Branch names: `feat/<slug>`, `fix/<slug>`
 - Changing a design decision requires a new ADR in [`docs/decisions/`](./docs/decisions/), and
   superseding an existing one means marking it, not editing it
+- **Every release gets a GitHub Release, always.** Bump `VERSION` in `main.py` (and
+  `pyproject.toml`), tag `vX.Y.Z`, push the tag — the tag publishes the image — and then
+  `gh release create vX.Y.Z --title vX.Y.Z --notes <...> --latest`. A pushed tag alone does
+  **not** create a Release, so without this step the Releases page stalls (it did: it stayed
+  on v1.2.0 while v1.3.0 and v1.3.1 shipped as tags only). The release notes summarise the
+  user-facing change and cite the ADRs.
 - **Never add AI attribution** to commits, PR descriptions, code comments or documentation
 
 > Area conventions live in `.claude/rules/` (`python.md`, `plex-api.md`, `docker.md`).
