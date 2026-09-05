@@ -105,6 +105,14 @@ ADR before code.
   section resolution, the lookup's `libtype`, the verdict, and the type recorded in the state.
   Nothing in `sync.py` asks. A movie-only shortcut — "watched, stop looking" — is forbidden: it is
   also wrong, because `viewCount` returns to zero when the user marks a film unplayed.
+- **The script must be the sole writer of the watchlist.** The hand-removal inference — was
+  `in_watchlist`, now absent, still something to watch, therefore the user — cannot tell a second
+  automated writer from the user, so any other tool that syncs the Plex watchlist will have its
+  removals recorded as `removed_by_user` tombstones and those items stop coming back. This is not
+  fixable in this script's logic; the other writer must be stopped. It happened in production:
+  PlexTraktSync with `plex_to_trakt.watchlist` on kept removing Silo, and the script tombstoned it.
+  Disabled PTS watchlist sync on the host, 2026-09-05. Do not assume this script is fighting a code
+  bug when a show vanishes repeatedly — first confirm nothing else writes the watchlist.
 - **An item the user removed by hand never comes back on its own.** It was in the watchlist, it had
   something left to watch, and it is now gone: that can only be the user. Never resurrect it.
 - **Both halves of that rule must be checked, against the verdict and not just the state.** The
