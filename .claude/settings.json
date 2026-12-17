@@ -39,24 +39,6 @@
       "Bash(docker compose ps*)",
       "Bash(docker compose config*)"
     ],
-    "ask": [
-      "Bash(rm *)",
-      "Bash(rmdir *)",
-      "Bash(git push *)",
-      "Bash(git reset *)",
-      "Bash(git checkout -- *)",
-      "Bash(git restore *)",
-      "Bash(git clean *)",
-      "Bash(git rebase *)",
-      "Bash(docker compose up*)",
-      "Bash(docker compose down*)",
-      "Bash(docker compose restart*)",
-      "Bash(docker run*)",
-      "Bash(docker rm*)",
-      "Bash(chmod *)",
-      "Bash(kill *)",
-      "Bash(killall *)"
-    ],
     "deny": [
       "Bash(cat .env)",
       "Bash(cat *.env)",
