@@ -72,10 +72,11 @@ jobs:
   # Only tags publish. A push to main runs the checks and stops there, so what reaches
   # production is a release someone decided to cut, not whatever landed on main last.
   # Watchtower still follows :latest — the difference is that :latest now only moves when
-  # a v* tag is pushed.
+  # there is a new v* tag: publish.yml creates it when VERSION changes on main, and starts
+  # this workflow on it.
   publish:
     needs: [test, image]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
