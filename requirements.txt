@@ -11,7 +11,7 @@ PlexAPI==4.18.2
 # Transitive dependencies of PlexAPI, pinned so a rebuild is reproducible.
 # requests is also used directly for the notification webhook.
 requests==2.34.2
-certifi==2026.7.22
+certifi==2026.10.18
 charset-normalizer==3.4.9
 idna==3.18
 urllib3==2.7.0
