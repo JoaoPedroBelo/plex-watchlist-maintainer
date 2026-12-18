@@ -35,7 +35,7 @@ from plexapi.server import PlexServer
 
 import sync
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
@@ -706,11 +706,12 @@ def notify(cfg: Config, kind: str, message: str) -> bool:
                 cfg.notify_webhook_url, json=payload, timeout=WEBHOOK_TIMEOUT_SECONDS
             )
         except requests.RequestException as exc:
+            # Only the type: the message carries the webhook URL, which is a secret.
             log.warning(
                 "failed to send the notification (attempt %d/%d): %s",
                 attempt,
                 WEBHOOK_MAX_ATTEMPTS,
-                exc,
+                type(exc).__name__,
             )
             continue
         if 200 <= response.status_code < 300:

@@ -191,3 +191,20 @@ class TestNotify:
             assert notify(cfg, "config", "a message") is False
 
         assert "failed to send the notification" in caplog.text
+
+    def test_a_network_failure_never_logs_the_webhook_address(self, base_env, monkeypatch, caplog):
+        """requests puts the path of the URL in the exception message, and for a Home
+        Assistant webhook the path is the secret."""
+
+        def fake_post(url, json=None, timeout=None):
+            raise requests.ConnectionError(f"Max retries exceeded with url: {url}")
+
+        monkeypatch.setattr(requests, "post", fake_post)
+        url = "http://ha.local/api/webhook/private-id"
+        cfg = load_config({**base_env, "NOTIFY_WEBHOOK_URL": url})
+
+        with caplog.at_level(logging.DEBUG, logger="watchlist"):
+            assert notify(cfg, "config", "a message") is False
+
+        assert "private-id" not in caplog.text
+        assert "ConnectionError" in caplog.text
