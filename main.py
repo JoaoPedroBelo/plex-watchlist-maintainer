@@ -35,7 +35,7 @@ from plexapi.server import PlexServer
 
 import sync
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 LOGGER_NAME = "watchlist"
 
 #: The only non-zero exit code. Anything a restart cannot fix ends here; everything
