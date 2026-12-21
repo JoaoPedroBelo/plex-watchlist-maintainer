@@ -85,13 +85,14 @@ docs(core): supersede ADR-001 now that the watchlist is written to
 
 ## Releasing
 
-Publishing is driven by tags, not by `main`. To ship what is on `main`:
+Publishing is driven by tags, and the tag is created for you. To ship what is on `main`:
 
-1. Bump `VERSION` in `main.py` and `version` in `pyproject.toml` to the same value.
-2. Commit, then tag: `git tag v<version> && git push origin main --tags`.
-3. The `publish` job builds and pushes `:<version>`, `:<major>.<minor>`, `:latest` and `:sha-<short>`
-   to GHCR, but only after the tests and the image check pass.
-4. Write the release notes on GitHub against that tag.
+1. Bump `VERSION` in `main.py` and `version` in `pyproject.toml` to the same value, in a pull request.
+2. Merge it. `publish.yml` sees the new version, creates the `v<version>` tag and the GitHub Release
+   with generated notes, and starts the tests on the tag. Never push the tag by hand.
+3. On that tag, the `publish` job builds and pushes `:<version>`, `:<major>.<minor>`, `:latest` and
+   `:sha-<short>` to GHCR, but only after the tests and the image check pass.
+4. Edit the Release to summarise what changed for users.
 
 The deployed container follows `:latest`, so step 3 is what reaches production — on Watchtower's next
 pass, which is once a day. Nothing goes out because a commit landed on `main`.
