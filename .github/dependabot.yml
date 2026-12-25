@@ -1,0 +1,11 @@
+# Keeps the GitHub Actions in .github/workflows current. Actions pinned to a commit SHA
+# get their SHA and version comment updated together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
